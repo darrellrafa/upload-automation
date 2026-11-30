@@ -823,5 +823,118 @@ class TestWatchIdentificationAndQuickReplies(unittest.TestCase):
             self.assertEqual(res_hb["sku"], "1636626")
             self.assertEqual(res_hb["numeric_price"], 258000000.0)
 
+    def test_watch_silhouettes_and_shapes_knowledge_base(self):
+        """Memverifikasi bahwa knowledge base siluet & bentuk case jam lengkap dan memuat model utama IDWX."""
+        kb = flask_app.WATCH_SILHOUETTES_AND_SHAPES_KNOWLEDGE
+        self.assertIsNotNone(kb)
+        # Verifikasi 7 kategori bentuk
+        self.assertIn("1. ROUND", kb)
+        self.assertIn("2. SQUARE", kb)
+        self.assertIn("3. RECTANGULAR", kb)
+        self.assertIn("4. OCTAGONAL", kb)
+        self.assertIn("5. TONNEAU", kb)
+        self.assertIn("6. CUSHION", kb)
+        self.assertIn("7. ASYMMETRICAL", kb)
+
+        # Verifikasi model signature dari brand utama IDWX
+        self.assertIn("Submariner", kb)
+        self.assertIn("Daytona", kb)
+        self.assertIn("GMT-Master II", kb)
+        self.assertIn("Datejust", kb)
+        self.assertIn("Royal Oak", kb)
+        self.assertIn("Nautilus", kb)
+        self.assertIn("Aquanaut", kb)
+        self.assertIn("Santos", kb)
+        self.assertIn("Tank", kb)
+        self.assertIn("Panthère", kb)
+        self.assertIn("Luminor", kb)
+        self.assertIn("Radiomir", kb)
+        self.assertIn("Big Bang", kb)
+        self.assertIn("Vanguard", kb)
+        self.assertIn("Cintrée Curvex", kb)
+        self.assertIn("Speedmaster", kb)
+        self.assertIn("Monaco", kb)
+        self.assertIn("Reverso", kb)
+        self.assertIn("Octo Finissimo", kb)
+        self.assertIn("Laureato", kb)
+        self.assertIn("BR 03", kb)
+        self.assertIn("Chronomaster", kb)
+        self.assertIn("Lange 1", kb)
+
+    def test_detect_additional_luxury_brands(self):
+        """Memverifikasi deteksi merek tambahan seperti A. Lange & Söhne, Venezianico, Hautlence."""
+        self.assertEqual(detect_watch_brand("A. LANGE & SOHNE LANGE 1 ROSEGOLD"), "A. LANGE & SÖHNE")
+        self.assertEqual(detect_watch_brand("VENEZIANICO NEREIDE GMT 39MM"), "VENEZIANICO")
+        self.assertEqual(detect_watch_brand("HAUTLENCE VAGABONDE TITANIUM"), "HAUTLENCE")
+
+    @patch("flask_app.get_shopify_token", return_value="dummy_token")
+    @patch("requests.post")
+    def test_shape_matching_boost_in_shopify_search(self, mock_post, mock_token):
+        """Memverifikasi bahwa case_shape memberikan boost skor pada kandidat yang sesuai bentuknya."""
+        mock_candidates = {
+            "data": {
+                "products": {
+                    "edges": [
+                        {
+                            "node": {
+                                "id": "gid://shopify/Product/1",
+                                "title": "SANTOS DE CARTIER MEDIUM STEEL",
+                                "tags": ["men", "cartier"],
+                                "status": "ACTIVE",
+                                "createdAt": "2026-01-01T00:00:00Z",
+                                "featuredImage": {"url": "https://img.com/santos.jpg"},
+                                "variants": {
+                                    "edges": [{
+                                        "node": {
+                                            "id": "gid://shopify/ProductVariant/1",
+                                            "sku": "1111111",
+                                            "price": "115000000",
+                                            "inventoryQuantity": 1
+                                        }
+                                    }]
+                                }
+                            }
+                        },
+                        {
+                            "node": {
+                                "id": "gid://shopify/Product/2",
+                                "title": "BALLON BLEU DE CARTIER 42MM",
+                                "tags": ["men", "cartier"],
+                                "status": "ACTIVE",
+                                "createdAt": "2026-01-01T00:00:00Z",
+                                "featuredImage": {"url": "https://img.com/ballon.jpg"},
+                                "variants": {
+                                    "edges": [{
+                                        "node": {
+                                            "id": "gid://shopify/ProductVariant/2",
+                                            "sku": "2222222",
+                                            "price": "115000000",
+                                            "inventoryQuantity": 1
+                                        }
+                                    }]
+                                }
+                            }
+                        }
+                    ]
+                }
+            }
+        }
+        mock_res = MagicMock()
+        mock_res.status_code = 200
+        mock_res.json.return_value = mock_candidates
+        mock_post.return_value = mock_res
+
+        # Uji deteksi bentuk Square (Santos harus mengalahkan Ballon Bleu)
+        gemini_info_square = {
+            "brand": "Cartier",
+            "model": "Santos",
+            "case_shape": "Square",
+            "search_query": "Cartier Santos"
+        }
+        best = flask_app.find_active_watch_in_shopify(gemini_info_square)
+        self.assertIsNotNone(best)
+        self.assertEqual(best["sku"], "1111111")
+        self.assertEqual(best["title"], "SANTOS DE CARTIER MEDIUM STEEL")
+
 if __name__ == "__main__":
     unittest.main()

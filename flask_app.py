@@ -45,6 +45,9 @@ LUXURY_WATCH_BRANDS = [
     ("GIRARD-PERREGAUX", ["GIRARD-PERREGAUX", "GIRARD PERREGAUX", "GP", "LAUREATO"]),
     ("BLANCPAIN", ["BLANCPAIN", "FIFTY FATHOMS", "VILLERET"]),
     ("BELL & ROSS", ["BELL & ROSS", "BELL AND ROSS", "INSTRUMENTS"]),
+    ("A. LANGE & SÖHNE", ["A. LANGE & SOHNE", "A. LANGE & SÖHNE", "LANGE & SOHNE", "LANGE 1", "LANGE"]),
+    ("VENEZIANICO", ["VENEZIANICO", "NEREIDE", "REDENTORE"]),
+    ("HAUTLENCE", ["HAUTLENCE"]),
     ("SEIKO", ["GRAND SEIKO", "SEIKO"])
 ]
 
@@ -783,10 +786,94 @@ def format_watch_identification_message(title, sku, formatted_price, sheet_info,
     )
     return msg
 
+# ==============================================================================
+# BASIS PENGETAHUAN SILUET, BENTUK CASE, BEZEL & CIRI KHAS MODEL JAM IDWX
+# ==============================================================================
+WATCH_SILHOUETTES_AND_SHAPES_KNOWLEDGE = (
+    "IDWX LUXURY WATCH SILHOUETTES, CASE SHAPES, AND MODEL IDENTIFICATION GUIDE:\n"
+    "When analyzing the watch image, identify the case shape and match distinctive visual signatures, bezel architectures, crowns, and dial layouts across all brands available at IDWX:\n\n"
+    "1. ROUND (BULAT):\n"
+    "   • Rolex Submariner / Submariner Date: Round Oyster case, knurled 60-min unidirectional Cerachrom/aluminum diver bezel with triangle luminescent pip at 12, Mercedes hands, date Cyclops at 3 (or No-Date at 3), Oyster bracelet.\n"
+    "   • Rolex GMT-Master II: Round Oyster case, 24-hr bidirectional Cerachrom bezel (two-tone: 'Pepsi' blue/red, 'Batman' black/blue, 'Rootbeer' brown/black, 'Sprite' green/black with crown at 9 o'clock / Destro, or black), dedicated 24-hour arrow GMT hand.\n"
+    "   • Rolex Cosmograph Daytona: Round Oyster case, fixed Cerachrom/steel bezel with engraved tachymetric scale, 3 chronograph subdials at 3, 6, 9 o'clock, screw-down pushers at 2 and 4 o'clock.\n"
+    "   • Rolex Datejust (31, 36, 41mm): Round Oyster case, signature fluted or smooth/domed bezel, date aperture at 3 o'clock magnified by 2.5x Cyclops lens, baton or Roman hour markers (e.g. Wimbledon slate dial with green Roman numerals), Jubilee or Oyster bracelet.\n"
+    "   • Rolex Day-Date (36, 40mm): Round Oyster case, fluted or smooth bezel, full day of the week spelled out in an arc window at 12 o'clock, date at 3 o'clock, President bracelet.\n"
+    "   • Rolex Oyster Perpetual (28, 31, 34, 36, 41mm): Pure minimalist round Oyster case, smooth domed bezel, time-only dial (no date, no subdials), vibrant lacquer or sunray dials (Celebration balloon dial, Tiffany turquoise blue, green, coral red, yellow, silver, black).\n"
+    "   • Rolex Air-King (40mm): Round Oyster case, smooth bezel, aeronautical dial featuring minute numerals (05, 10, 20, 25, 35, 40, 50, 55) alongside prominent 3, 6, 9 hour markers, bright green seconds hand, green 'ROLEX' text and yellow crown logo.\n"
+    "   • Rolex Yacht-Master (37, 40, 42mm): Round Oyster case, bidirectional rotatable bezel with raised/embossed polished numerals on sandblasted/matte background (Cerachrom or platinum/gold).\n"
+    "   • Rolex Yacht-Master II (44mm): Bold 44mm round Oyster case, blue ceramic Ring Command bidirectional bezel with bold embossed 'YACHT-MASTER II', 10-minute regatta countdown dial arc, small seconds subdial at 6 o'clock.\n"
+    "   • Rolex Sea-Dweller (43mm) & Deepsea (44mm): Substantial round Oyster case, automatic flush helium escape valve at 9 o'clock on left case flank. Deepsea features 'Ring Lock System' engraved inner bezel ring.\n"
+    "   • Rolex Milgauss (40mm): Round Oyster case, smooth bezel, signature orange lightning-bolt sweep seconds hand, green-tinted sapphire crystal (Glace Verte / GV).\n"
+    "   • Rolex Sky-Dweller (42mm): Round Oyster case, fluted Ring Command bezel, off-center 24-hour rotary disc, 12 discrete rectangular month apertures above the hour markers (red indicator for current month).\n"
+    "   • Rolex Explorer I / II: Explorer I has round case, smooth bezel, clean 3-6-9 Arabic dial; Explorer II has fixed brushed steel 24-hr bezel and bold orange 24-hr arrow hand.\n"
+    "   • Tudor Black Bay (BB58 39mm, BB41, BB Chrono, BB GMT): Vintage-inspired round dive case with oversized crown without crown guards, signature angular 'Snowflake' hands, 60-min rotating dive bezel.\n"
+    "   • Tudor Pelagos (42mm, 39mm, FXD): Matte titanium round dive case, square geometric hour markers, Snowflake hands, flush helium escape valve at 9 o'clock (Pelagos LHD has crown on left at 9 o'clock).\n"
+    "   • Tudor Royal: Integrated round case with 5-link bracelet, distinctive notched/grooved alternating fluted bezel.\n"
+    "   • Omega Speedmaster Professional: Round case with asymmetrical right-flank crown guards, twisted faceted lyre lugs, fixed black tachymeter bezel ('Dot Over Ninety'), 3 chronograph subdials at 3, 6, 9 o'clock.\n"
+    "   • Omega Seamaster Diver 300M: Round case with 12-facet scalloped diving bezel, laser-engraved horizontal wave pattern dial, skeleton sword hands, conical helium escape valve at 10 o'clock.\n"
+    "   • Omega Seamaster Aqua Terra 150M: Round sports-dress case, horizontal 'teak deck' stripes on dial, arrow minute hand, date at 6 o'clock.\n"
+    "   • Omega Constellation: Round case with 4 signature claws ('griffes') gripping bezel at 3 and 9 o'clock, engraved Roman numerals on bezel, applied star at 6 o'clock.\n"
+    "   • Breitling Navitimer: Round case with bidirectional circular slide rule flight computer serrated bezel, 3 chronograph subdials, winged Breitling or cursive 'B' logo.\n"
+    "   • Breitling Chronomat: Round case with 4 raised rider tabs at 12, 3, 6, 9 o'clock on rotating bezel, onion winding crown, bullet-link 'Rouleaux' bracelet.\n"
+    "   • Breitling Superocean Heritage: Clean vintage round dive case without crown guards, high-tech ceramic bezel, mesh Milanese steel bracelet.\n"
+    "   • TAG Heuer Carrera: Round case with distinctive sharp, faceted geometric lugs, slim bezel or fixed tachymeter scale, clean legible layout.\n"
+    "   • TAG Heuer Aquaracer: Round dive watch with signature 12-sided dodecagonal rotating bezel featuring 6 raised rider studs, horizontal textured dial.\n"
+    "   • TAG Heuer Formula 1: Sporty round case with notched gear-edge bezel, bold Arabic numeral 12.\n"
+    "   • IWC Portugieser: Clean round case with ultra-thin polished bezel maximizing dial opening, feuille (leaf) hands, applied Arabic numerals; vertical subdials at 12 and 6 (Chrono) or horizontal subdials at 3 and 9 (7-Days).\n"
+    "   • IWC Pilot's Watch / Big Pilot: Tool round case, matte dial, signature luminescent white triangle flanked by two dots at 12 o'clock, large conical fluted onion crown.\n"
+    "   • Zenith Chronomaster (Original / Sport): Round case with signature tri-color overlapping subdials (light grey at 9, dark anthracite at 6, blue at 3).\n"
+    "   • Blancpain Fifty Fathoms: Round dive case with domed curved sapphire-crystal unidirectional rotating bezel, large luminous markers.\n"
+    "   • Chopard Happy Sport: Round case with free-floating dancing diamonds floating freely between two sapphire crystals above dial.\n"
+    "   • Cartier Ballon Bleu: Smooth pebble-like round case with convex curves, signature 3 o'clock arch enclosing the fluted sapphire cabochon crown inside the case perimeter.\n"
+    "   • Cartier Pasha: Round case with screw-down crown cap chained to case by a link, Vendôme lugs, inner square railway track on circular dial.\n"
+    "   • Patek Philippe Calatrava: Timeless round dress case, pure minimalist dial, flat polished bezel or Clous de Paris hobnail bezel.\n"
+    "   • Venezianico Nereide / Redentore: Round Italian watch with cross emblem; Nereide features dive bezel (tungsten/ceramic), Redentore features minimalist dress dial.\n\n"
+    "2. SQUARE (KOTAK / SEGI EMPAT):\n"
+    "   • Cartier Santos (Santos de Cartier / Santos-Dumont): Square case with softly rounded corners, square bezel fixed with 8 functional visible screws, silvered opaline dial with black Roman numerals, inner railway minute track, blued sword hands, 7-sided crown with sapphire/spinel cabochon.\n"
+    "   • Cartier Panthère: Feminine square case with rounded corners, bezel secured by 8 tiny rivets, ultra-flexible 5-row brick-link bracelet, blue cabochon crown.\n"
+    "   • TAG Heuer Monaco: Iconic square chronograph case, circular dial opening inside square case, horizontal baton hour markers, contrasting square subdials at 3 and 9 o'clock.\n"
+    "   • Bell & Ross BR 01 / BR 03 (46mm / 42mm / 41mm): Iconic 'circle in a square' cockpit instrument design, sharp square case secured by 4 functional corner screws, large 12-3-6-9 numerals.\n"
+    "   • Bell & Ross BR 05 (40mm): Integrated luxury sports watch, softened rounded-square case and bezel secured by 4 corner screws.\n"
+    "   • Hublot Square Bang Unico: Bold square case with sandwich construction, 6 visible H-shaped titanium screws on square bezel, skeletonized dial.\n"
+    "   • Franck Muller Master Square: Square case with radiating exploded Roman numerals and sunburst guilloché.\n\n"
+    "3. RECTANGULAR (PERSEGI PANJANG):\n"
+    "   • Cartier Tank (Must / Solo / Louis Cartier): Classic rectangular case with two parallel vertical side brancards (shafts) extending into lugs, flat bezel, Roman numerals, sapphire cabochon crown.\n"
+    "   • Cartier Tank Française: Rectangular/square case with curved profile and integrated curved chain-link tank-tread bracelet.\n"
+    "   • Cartier Tank Américaine: Slender, elongated curved rectangular case wrapping smoothly around the wrist.\n"
+    "   • Cartier Tank Basculante: Rectangular case inside a reversible swiveling frame, winding crown uniquely at 12 o'clock.\n"
+    "   • Jaeger-LeCoultre Reverso (Classic / Tribute / Duoface): Art Deco rectangular swiveling case that flips over 180 degrees, signature triple horizontal grooves (gadroons) across top and bottom of case.\n\n"
+    "4. OCTAGONAL & GEOMETRIC / INTEGRATED SPORT (SEGI DELAPAN):\n"
+    "   • Audemars Piguet Royal Oak: Iconic octagonal bezel secured by 8 functional hexagonal white gold screws, Guilloché Tapisserie waffle pattern dial, integrated tapering bracelet.\n"
+    "   • Audemars Piguet Royal Oak Offshore (ROO): Muscular oversized (42-44mm) octagonal case, thicker profile, visible rubber/ceramic crown & pushers, Méga Tapisserie large waffle dial, inner tachymeter.\n"
+    "   • Audemars Piguet Code 11.59: Layered design: round ultra-thin bezel & caseback sandwiching an octagonal middle case body, hollow open-worked skeleton lugs.\n"
+    "   • Patek Philippe Nautilus: Porthole-inspired rounded octagonal bezel with 2 lateral hinge ears at 3 and 9 o'clock, horizontal embossed grooves across dial, integrated bracelet.\n"
+    "   • Patek Philippe Aquanaut: Modern rounded octagonal bezel WITHOUT lateral hinge ears, embossed geosphere checkerboard waffle dial, composite tropical rubber strap or steel bracelet.\n"
+    "   • Bvlgari Octo Finissimo / Octo Roma: Architectural ultra-thin stepped octagonal case with 110 geometric facets inside a round bezel opening, matte finish.\n"
+    "   • Girard-Perregaux Laureato: Signature octagonal bezel resting on a circular plinth ring on an integrated tonneau/cushion mid-case, Clous de Paris hobnail dial pattern.\n"
+    "   • Chopard Alpine Eagle: Contemporary integrated sports watch with round bezel secured by 8 visible screws paired at 12, 3, 6, 9 o'clock, textured brass dial mimicking an eagle's iris.\n"
+    "   • Vacheron Constantin Overseas: Integrated sports case with distinctive bezel inspired by the Maltese Cross featuring 6 notches/prongs, integrated bracelet with half-Maltese cross links.\n\n"
+    "5. TONNEAU / BARREL-SHAPED (BENTUK TONG / MELENGKUNG ERGONOMIS):\n"
+    "   • Franck Muller Vanguard: Curved 3D tonneau/barrel case with sandwich side inserts, integrated strap seamlessly blending without standard lugs, dynamic exploded applique Arabic numerals.\n"
+    "   • Franck Muller Cintrée Curvex: Classic curved ergonomic tonneau case curving dramatically on 3 axes (12 to 6 and 9 to 3), exploded sunburst guilloché dial with sweeping Arabic numerals.\n"
+    "   • Richard Mille (RM 011, 029, 030, 035, 055, 67, 72): Tripartite curved tonneau case held by grade-5 titanium spline screws through bezel, transparent skeletonized movement visible through sapphire crystal.\n"
+    "   • Hublot Spirit of Big Bang: Tonneau/barrel case with Big Bang DNA: 6 H-screws on curved bezel, sandwich composite resin flanks, skeletonized chronograph dial.\n\n"
+    "6. CUSHION (BENTUK BANTAL / PERSEGI DENGAN SUDUT BULAT):\n"
+    "   • Panerai Luminor / Luminor Marina: Bold cushion-shaped case with patented semi-circular crown-protecting lever bridge on right flank (or left for Destro), sandwich dial with cutout numerals 12, 3, 6, 9, small seconds at 9.\n"
+    "   • Panerai Submersible: Heavy cushion case with crown-protecting lever bridge PLUS rotating diver bezel with raised circular stud markers at 15, 30, 45.\n"
+    "   • Panerai Radiomir / Radiomir 1940: Vintage cushion case WITHOUT crown-protecting lever bridge, wire loop lugs or welded tapered lugs, large conical/onion screw crown (e.g. PAM 339 Composite 8 Giorni, PAM 384 Ceramic, PAM 505).\n"
+    "   • Vacheron Constantin Historiques American 1921: Cushion case with dial rotated 45 degrees clockwise and winding crown uniquely located at the top-right 1:30 corner.\n"
+    "   • Cartier Drive de Cartier / Tortue: Soft curved cushion or tortoise-shell case, broad polished flanks, Roman numerals.\n\n"
+    "7. ASYMMETRICAL & AVANT-GARDE (ASIMETRIS / UNIK):\n"
+    "   • Cartier Crash: Distorted, melted asymmetrical surrealist case.\n"
+    "   • A. Lange & Söhne Lange 1: Round case with asymmetrical off-center dial: main hour/minute subdial at 9 o'clock, patented Outsize Date double window at 1 o'clock, power reserve indicator at 3 o'clock, small seconds at 5 o'clock.\n"
+    "   • Hautlence: Avant-garde rectangular / TV-screen mechanical jumping hour architectures."
+)
+
 def identify_watch_with_gemini(image_url=None, image_bytes=None, jpeg_thumbnail=None, chat_id=None, id_message=None):
     """
     Menganalisis foto jam tangan menggunakan Gemini Vision multimodal (gemini-3.1-flash-lite / gemini-3.5-flash).
-    Mengekstrak merek, model/seri, tahun rilis, warna dial, nomor referensi, harga tertera, badge lokasi, full title text, query pencarian, serta photo_type (photo_owner vs photo_studio).
+    Mengekstrak merek, model/seri, bentuk case (shape & siluet), tahun rilis, warna dial, nomor referensi,
+    harga tertera, badge lokasi, full title text, query pencarian, serta photo_type (photo_owner vs photo_studio).
     Dilengkapi sistem unduh tangguh (User-Agent, fallback Green API downloadFile, dan fallback jpegThumbnail).
     """
     if not GEMINI_API_KEY:
@@ -848,21 +935,23 @@ def identify_watch_with_gemini(image_url=None, image_bytes=None, jpeg_thumbnail=
             "- If the image is a screenshot of a mobile browser, app, or marketplace (e.g. idwx.co, Chrono24, Instagram), focus strictly on the featured watch in the main product view. Ignore browser address bars, status/dock icons, navigation menus, and buttons like 'Buy or Trade' or 'Sell or Consign'.\n"
             "- If the card/screenshot contains visible specifications (brand, model name, dial, reference, year, price, or location badge like 'Ready In Bali'), extract that visible text directly.\n"
             "- Special Brand Guidance: Dials featuring 'MARINA MILITARE', 'LUMINOR', 'RADIOMIR', '8 GIORNI BREVETTATO', or 'CALIFORNIA' belong to brand 'Panerai' (Officine Panerai). Identify specific PAM references (e.g. PAM 339, PAM 968, PAM 384, etc.) whenever possible.\n\n"
+            f"{WATCH_SILHOUETTES_AND_SHAPES_KNOWLEDGE}\n\n"
             "Identify:\n"
-            "1. brand: Brand name (e.g. Rolex, Panerai, Hublot, Patek Philippe, Audemars Piguet, Omega, Tudor, Cartier, etc.)\n"
-            "2. model: Model / Series / Collection (e.g. Radiomir Composite 8 Giorni 47mm, Datejust 41, Big Bang Unico 42mm, Air King, Yacht-Master II 44mm, Historiques American 1921, Submariner Date, etc.)\n"
-            "3. year: Release / catalog year as a 4-digit string if visible in text or recognized (e.g. '2022', '2018', '2025', '2026', or empty string if uncertain)\n"
-            "4. dial_color: Dial color / key dial features (e.g. 'Wimbledon', 'Slate Grey', 'Black', 'Blue', 'Brown', 'Skeleton', 'Silver', 'Salmon', etc.)\n"
-            "5. reference: Reference or case number if visible or recognized (e.g. 'PAM 339', 'PAM00339', '126333', '116681', '126900', '441.NM.1170.RX', or empty string if uncertain)\n"
-            "6. extracted_price: Numeric price in Rupiah (integer) if visible in image (e.g. 249000000, 258000000, 135000000, 359000000, or null if no price text)\n"
-            "7. location_badge: Location / tag badge if visible on card (e.g. 'Ready In Bali', 'Consignment', or empty string)\n"
-            "8. full_title_text: Full product title text as written on the card/screenshot if visible (e.g. 'DATEJUST 41MM TWOTONE YELLOWGOLD WIMBLEDON DIAL (2022)', 'BIG BANG UNICO 42MM TITANIUM CERAMIC (2026)', 'YACHT-MASTER II 44MM TWOTONE ROSEGOLD (2018)', 'AIR KING (2025)')\n"
-            "9. search_query: Search keywords optimized for searching Shopify inventory (e.g. 'Panerai Radiomir Composite 8 Giorni PAM 339', 'Datejust 41 Wimbledon', 'Big Bang Unico 42mm Titanium Ceramic', 'Air King')\n"
-            "10. photo_type: Determine whether this image is 'photo_owner' or 'photo_studio':\n"
+            "1. brand: Brand name (e.g. Rolex, Panerai, Hublot, Patek Philippe, Audemars Piguet, Omega, Tudor, Cartier, Franck Muller, Richard Mille, etc.)\n"
+            "2. model: Model / Series / Collection (e.g. Radiomir Composite 8 Giorni 47mm, Datejust 41, Big Bang Unico 42mm, Santos de Cartier, Royal Oak 41mm, Air King, Yacht-Master II 44mm, Historiques American 1921, Submariner Date, etc.)\n"
+            "3. case_shape: Dominant case silhouette ('Round', 'Square', 'Rectangular', 'Octagonal', 'Tonneau', 'Cushion', 'Asymmetrical')\n"
+            "4. year: Release / catalog year as a 4-digit string if visible in text or recognized (e.g. '2022', '2018', '2025', '2026', or empty string if uncertain)\n"
+            "5. dial_color: Dial color / key dial features (e.g. 'Wimbledon', 'Slate Grey', 'Black', 'Blue', 'Brown', 'Skeleton', 'Silver', 'Salmon', etc.)\n"
+            "6. reference: Reference or case number if visible or recognized (e.g. 'PAM 339', 'PAM00339', '126333', '116681', '126900', '441.NM.1170.RX', 'WSSA0029', or empty string if uncertain)\n"
+            "7. extracted_price: Numeric price in Rupiah (integer) if visible in image (e.g. 249000000, 258000000, 135000000, 359000000, or null if no price text)\n"
+            "8. location_badge: Location / tag badge if visible on card (e.g. 'Ready In Bali', 'Consignment', or empty string)\n"
+            "9. full_title_text: Full product title text as written on the card/screenshot if visible (e.g. 'DATEJUST 41MM TWOTONE YELLOWGOLD WIMBLEDON DIAL (2022)', 'BIG BANG UNICO 42MM TITANIUM CERAMIC (2026)', 'YACHT-MASTER II 44MM TWOTONE ROSEGOLD (2018)', 'AIR KING (2025)')\n"
+            "10. search_query: Search keywords optimized for searching Shopify inventory (e.g. 'Panerai Radiomir Composite 8 Giorni PAM 339', 'Datejust 41 Wimbledon', 'Big Bang Unico 42mm Titanium Ceramic', 'Air King', 'Santos Medium')\n"
+            "11. photo_type: Determine whether this image is 'photo_owner' or 'photo_studio':\n"
             "   - 'photo_owner': Casual photo taken by owner (e.g. on pillow/cushion, bed, sofa, car interior, desk, or wrist).\n"
             "   - 'photo_studio': Professional photo with plain lightbox/studio background or on a watch stand.\n\n"
             "Respond STRICTLY in JSON format with keys:\n"
-            "brand, model, year, dial_color, reference, extracted_price, location_badge, full_title_text, search_query, photo_type"
+            "brand, model, case_shape, year, dial_color, reference, extracted_price, location_badge, full_title_text, search_query, photo_type"
         )
 
         models_to_try = [
@@ -909,7 +998,7 @@ def identify_watch_with_gemini(image_url=None, image_bytes=None, jpeg_thumbnail=
                                 parsed = json.loads(clean_json_str)
 
                             parsed["_image_bytes"] = image_bytes
-                            print(f"🤖 Gemini Vision ({model_name}) berhasil mengidentifikasi: {parsed.get('brand')} - {parsed.get('model')} (Tahun: {parsed.get('year')}, Harga: {parsed.get('extracted_price')}, Tipe Foto: {parsed.get('photo_type')})")
+                            print(f"🤖 Gemini Vision ({model_name}) berhasil mengidentifikasi: {parsed.get('brand')} - {parsed.get('model')} (Bentuk: {parsed.get('case_shape')}, Tahun: {parsed.get('year')}, Harga: {parsed.get('extracted_price')}, Tipe Foto: {parsed.get('photo_type')})")
                             return parsed
                 else:
                     print(f"⚠️ Gemini Vision ({model_name}) HTTP {res.status_code}: {res.text[:120]}")
@@ -1049,6 +1138,7 @@ def find_active_watch_in_shopify(gemini_info, user_caption=""):
 
     brand = (gemini_info.get("brand") or "").strip()
     model = (gemini_info.get("model") or "").strip()
+    case_shape = (gemini_info.get("case_shape") or "").strip().lower()
     ref = (gemini_info.get("reference") or "").strip()
     dial = (gemini_info.get("dial_color") or "").strip()
     year = (gemini_info.get("year") or "").strip()
@@ -1214,6 +1304,20 @@ def find_active_watch_in_shopify(gemini_info, user_caption=""):
                     for qw in query_words:
                         if qw.upper() in title_upper:
                             score += 1500
+
+                    # 6b. Kecocokan Bentuk & Siluet Jam Tangan (Case Shape Matching)
+                    if case_shape:
+                        SHAPE_KEYWORDS_MAP = {
+                            "square": ["SANTOS", "PANTHERE", "PANTHÈRE", "MONACO", "BR 01", "BR 03", "BR01", "BR03", "BR 05", "BR05", "SQUARE BANG", "MASTER SQUARE"],
+                            "rectangular": ["TANK", "REVERSO", "BASCULANTE"],
+                            "tonneau": ["VANGUARD", "CURVEX", "SPIRIT OF BIG BANG", "RICHARD MILLE", "RM 0", "RM 1", "RM 2", "RM 3", "RM 5", "RM 6", "RM 7", "TORTUE", "CINTHREE"],
+                            "octagonal": ["ROYAL OAK", "NAUTILUS", "AQUANAUT", "OCTO", "LAUREATO", "OVERSEAS", "CODE 11.59", "CODE 1159"],
+                            "cushion": ["LUMINOR", "RADIOMIR", "SUBMERSIBLE", "AMERICAN 1921", "1921", "DRIVE DE CARTIER", "DRIVE"],
+                            "asymmetrical": ["CRASH", "LANGE 1", "LANGE-1"]
+                        }
+                        matched_shape_kws = SHAPE_KEYWORDS_MAP.get(case_shape, [])
+                        if matched_shape_kws and any(kw in title_upper for kw in matched_shape_kws):
+                            score += 6000  # Bonus kecocokan siluet dan bentuk case
 
                     # 7. Penyesuaian Lokasi Bali
                     if is_bali_requested:
