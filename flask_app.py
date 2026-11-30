@@ -869,11 +869,58 @@ WATCH_SILHOUETTES_AND_SHAPES_KNOWLEDGE = (
     "   • Hautlence: Avant-garde rectangular / TV-screen mechanical jumping hour architectures."
 )
 
+# ==============================================================================
+# BASIS PENGETAHUAN BENTUK DIAL, TEKSTUR, POLA & CIRI KHAS TATA LETAK DIAL IDWX
+# ==============================================================================
+DIAL_SHAPES_AND_PATTERNS_KNOWLEDGE = (
+    "IDWX WATCH DIAL SHAPES, TEXTURES, AND LAYOUT SIGNATURES GUIDE:\n"
+    "Carefully inspect the dial opening shape, dial surface pattern/texture, indices/numerals, and subdial arrangement:\n\n"
+    "1. DIAL GEOMETRIC SHAPE (BENTUK BUKAAN DIAL):\n"
+    "   • Round (Bulat): Circular dial opening (Standard on Rolex, Omega, Breitling, IWC, Patek Calatrava; also circular opening inside square cases like TAG Heuer Monaco and Bell & Ross BR 03, and inside cushion cases like Panerai Luminor/Radiomir).\n"
+    "   • Square (Kotak): Square dial following case shape (Cartier Santos, Cartier Panthère, Hublot Square Bang, Franck Muller Master Square).\n"
+    "   • Rectangular (Persegi Panjang): Rectangular dial opening (Cartier Tank Solo/Must/Française, Jaeger-LeCoultre Reverso).\n"
+    "   • Tonneau (Bentuk Tong): Ergonomic barrel-shaped curved dial opening (Franck Muller Vanguard, FM Cintrée Curvex, Richard Mille RM series, Hublot Spirit of Big Bang).\n"
+    "   • Oval / Elliptical (Oval / Elips): Patek Philippe Golden Ellipse, Cartier Baignoire.\n"
+    "   • Asymmetrical (Asimetris / Unik): Warped melting dial (Cartier Crash), off-center circular time dials (A. Lange & Söhne Lange 1).\n\n"
+    "2. DIAL TEXTURES, PATTERNS & FINISHES (TEKSTUR DAN POLA PERMUKAAN DIAL):\n"
+    "   • Tapisserie / Waffle: Audemars Piguet signature guilloché square grid ('Petite Tapisserie' / 'Grande Tapisserie' on Royal Oak; 'Méga Tapisserie' large chunky squares on Royal Oak Offshore).\n"
+    "   • Horizontal Ribbed / Embossed Grooves: Patek Philippe Nautilus (horizontal raised grooved channels across the dial).\n"
+    "   • Embossed Geosphere / Checkerboard Grid: Patek Philippe Aquanaut (embossed curved grid pattern resembling globe longitude/latitude lines).\n"
+    "   • Wave Pattern (Laser-Engraved): Omega Seamaster Diver 300M (distinctive horizontal laser-cut ocean wave pattern).\n"
+    "   • Teak Deck Stripes: Omega Seamaster Aqua Terra (horizontal engraved planks resembling the wooden deck of a luxury yacht).\n"
+    "   • Eagle Iris Texture: Chopard Alpine Eagle (sunburst swirling radial texture mimicking the iris of an eagle).\n"
+    "   • Clous de Paris (Hobnail): Small raised pyramid points (Patek Philippe Calatrava, Girard-Perregaux Laureato dial).\n"
+    "   • Sandwich Dial Architecture: Panerai Luminor & Radiomir (two-layer dial where the top plate has cutout stenciled numerals/markers showing the luminous bottom plate, cutout 12-3-6-9 or 12-6).\n"
+    "   • Skeletonized / Openworked: Fully visible gear trains, balance wheel, or column wheel (Hublot Big Bang Unico / MECA-10, Richard Mille RM, AP Royal Oak Double Balance, Cartier Santos Skeleton).\n"
+    "   • Sunburst / Sunray: Radial brushed light-reflecting metallic dial (Rolex Datejust, Submariner Bluesy, Yacht-Master rhodium/slate, Panerai Blu Mare/Sole Blu).\n"
+    "   • Lacquer / Glossy Enamel: Uniform rich opaque color (Rolex Oyster Perpetual Celebration balloons, Tiffany turquoise blue, coral red, green, yellow; Cartier Tank Must black/red/green lacquer).\n"
+    "   • Ombré / Vignette: Smoked gradient darkening from center to outer edges (Rolex Datejust Green/Slate Ombré, Rolex Day-Date).\n"
+    "   • Meteorite Dial: Distinctive Widmanstätten cross-hatch crystalline iron pattern (Rolex Daytona, GMT-Master II Pepsi Meteorite, Day-Date, Omega Speedmaster).\n\n"
+    "3. DIAL LAYOUT, NUMERALS & SUBDIAL CONFIGURATIONS (TATA LETAK & PENANDA JAM):\n"
+    "   • Wimbledon Dial: Slate grey sunray dial with forest green Roman numerals outlined in black, single baton marker at 9 o'clock, date at 3 (Rolex Datejust).\n"
+    "   • California Dial: Vintage Panerai / Rolex layout featuring Roman numerals on top half (I, II, X, XI) and Arabic numerals on bottom half (4, 5, 7, 8).\n"
+    "   • Aeronautical 5-Minute + 3-6-9: Rolex Air-King (prominent Arabic minute numerals 05, 10, 20, 25, 35, 40, 50, 55 alongside large applied 3, 6, 9 hour markers, green sweep second hand, yellow Rolex coronet).\n"
+    "   • Tri-Compax (3, 6, 9 Subdials): Rolex Cosmograph Daytona, Omega Speedmaster Professional, Breitling Navitimer.\n"
+    "   • Tri-Color Overlapping Subdials: Zenith Chronomaster (subdial at 9 light grey, at 6 dark anthracite grey, at 3 deep blue).\n"
+    "   • Bi-Compax (Horizontal 3 & 9 Subdials): IWC Portugieser Automatic 7-Days, TAG Heuer Monaco, Tudor Black Bay Chrono, Panerai Chrono.\n"
+    "   • Vertical Subdials (12 & 6 Subdials): IWC Portugieser Chronograph, Breitling Chronomat B01, Tudor Chronograph.\n"
+    "   • Small Seconds at 9 o'clock: Signature Panerai Luminor Marina layout (small seconds subdial at 9 o'clock, date at 3 o'clock).\n"
+    "   • Clean Two-Hand Time-Only with OP Logo: Panerai Luminor Base Logo (only hour & minute hands, printed OP logo at 6 o'clock, no subdial, no date).\n"
+    "   • Off-Center Asymmetrical Layout: A. Lange & Söhne Lange 1 (hours/minutes at 9, patented Outsize Date window at 1, AUF/AB power reserve at 3, small seconds at 5).\n"
+    "   • 24-Hour Off-Center Rotary Ring & Month Windows: Rolex Sky-Dweller (off-center 24-hour disc, 12 rectangular apertures above hour batons showing month in red).\n"
+    "   • Horseshoe Regatta Countdown Arc: Rolex Yacht-Master II (10-minute countdown arc in upper center dial).\n"
+    "   • Full Day Arc at 12 o'clock: Rolex Day-Date (curved aperture at 12 o'clock spelling full day of the week).\n"
+    "   • Railway Track (Chemin de fer): Minute scale resembling train tracks running around the inner or outer perimeter (Cartier Tank, Santos, Ballon Bleu, Patek Calatrava, IWC Portugieser).\n"
+    "   • Exploded Curving Numerals: Franck Muller Vanguard & Cintrée Curvex (large stylized sweeping Arabic numerals radiating outward).\n"
+    "   • Floating Diamonds: Chopard Happy Sport (loose brilliant-cut diamonds gliding freely over the dial between two sapphire crystals)."
+)
+
 def identify_watch_with_gemini(image_url=None, image_bytes=None, jpeg_thumbnail=None, chat_id=None, id_message=None):
     """
     Menganalisis foto jam tangan menggunakan Gemini Vision multimodal (gemini-3.1-flash-lite / gemini-3.5-flash).
-    Mengekstrak merek, model/seri, bentuk case (shape & siluet), tahun rilis, warna dial, nomor referensi,
-    harga tertera, badge lokasi, full title text, query pencarian, serta photo_type (photo_owner vs photo_studio).
+    Mengekstrak merek, model/seri, bentuk case (shape & siluet), bentuk dial & tata letak/tekstur dial,
+    tahun rilis, warna dial, nomor referensi, harga tertera, badge lokasi, full title text, query pencarian,
+    serta photo_type (photo_owner vs photo_studio).
     Dilengkapi sistem unduh tangguh (User-Agent, fallback Green API downloadFile, dan fallback jpegThumbnail).
     """
     if not GEMINI_API_KEY:
@@ -936,22 +983,25 @@ def identify_watch_with_gemini(image_url=None, image_bytes=None, jpeg_thumbnail=
             "- If the card/screenshot contains visible specifications (brand, model name, dial, reference, year, price, or location badge like 'Ready In Bali'), extract that visible text directly.\n"
             "- Special Brand Guidance: Dials featuring 'MARINA MILITARE', 'LUMINOR', 'RADIOMIR', '8 GIORNI BREVETTATO', or 'CALIFORNIA' belong to brand 'Panerai' (Officine Panerai). Identify specific PAM references (e.g. PAM 339, PAM 968, PAM 384, etc.) whenever possible.\n\n"
             f"{WATCH_SILHOUETTES_AND_SHAPES_KNOWLEDGE}\n\n"
+            f"{DIAL_SHAPES_AND_PATTERNS_KNOWLEDGE}\n\n"
             "Identify:\n"
             "1. brand: Brand name (e.g. Rolex, Panerai, Hublot, Patek Philippe, Audemars Piguet, Omega, Tudor, Cartier, Franck Muller, Richard Mille, etc.)\n"
             "2. model: Model / Series / Collection (e.g. Radiomir Composite 8 Giorni 47mm, Datejust 41, Big Bang Unico 42mm, Santos de Cartier, Royal Oak 41mm, Air King, Yacht-Master II 44mm, Historiques American 1921, Submariner Date, etc.)\n"
             "3. case_shape: Dominant case silhouette ('Round', 'Square', 'Rectangular', 'Octagonal', 'Tonneau', 'Cushion', 'Asymmetrical')\n"
-            "4. year: Release / catalog year as a 4-digit string if visible in text or recognized (e.g. '2022', '2018', '2025', '2026', or empty string if uncertain)\n"
-            "5. dial_color: Dial color / key dial features (e.g. 'Wimbledon', 'Slate Grey', 'Black', 'Blue', 'Brown', 'Skeleton', 'Silver', 'Salmon', etc.)\n"
-            "6. reference: Reference or case number if visible or recognized (e.g. 'PAM 339', 'PAM00339', '126333', '116681', '126900', '441.NM.1170.RX', 'WSSA0029', or empty string if uncertain)\n"
-            "7. extracted_price: Numeric price in Rupiah (integer) if visible in image (e.g. 249000000, 258000000, 135000000, 359000000, or null if no price text)\n"
-            "8. location_badge: Location / tag badge if visible on card (e.g. 'Ready In Bali', 'Consignment', or empty string)\n"
-            "9. full_title_text: Full product title text as written on the card/screenshot if visible (e.g. 'DATEJUST 41MM TWOTONE YELLOWGOLD WIMBLEDON DIAL (2022)', 'BIG BANG UNICO 42MM TITANIUM CERAMIC (2026)', 'YACHT-MASTER II 44MM TWOTONE ROSEGOLD (2018)', 'AIR KING (2025)')\n"
-            "10. search_query: Search keywords optimized for searching Shopify inventory (e.g. 'Panerai Radiomir Composite 8 Giorni PAM 339', 'Datejust 41 Wimbledon', 'Big Bang Unico 42mm Titanium Ceramic', 'Air King', 'Santos Medium')\n"
-            "11. photo_type: Determine whether this image is 'photo_owner' or 'photo_studio':\n"
+            "4. dial_shape: Geometric shape of the dial itself ('Round', 'Square', 'Rectangular', 'Tonneau', 'Oval', 'Asymmetrical')\n"
+            "5. dial_layout: Specific dial texture, pattern, or layout ('Tapisserie / Waffle', 'Horizontal Ribbed', 'Wave Pattern', 'Teak Deck', 'Sandwich with Small Seconds at 9', 'Clean Two-Hand Base Logo', 'Wimbledon Roman Markers', 'Aeronautical 3-6-9 + Minutes', 'Skeleton / Openworked', 'Tri-Compax 3-6-9 Subdials', 'Vertical 12-6 Subdials', 'Eagle Iris Texture', 'Sunburst', 'Lacquer / Enamel', 'Meteorite', etc.)\n"
+            "6. year: Release / catalog year as a 4-digit string if visible in text or recognized (e.g. '2022', '2018', '2025', '2026', or empty string if uncertain)\n"
+            "7. dial_color: Dial color / key dial features (e.g. 'Wimbledon', 'Slate Grey', 'Black', 'Blue', 'Brown', 'Skeleton', 'Silver', 'Salmon', etc.)\n"
+            "8. reference: Reference or case number if visible or recognized (e.g. 'PAM 339', 'PAM00339', '126333', '116681', '126900', '441.NM.1170.RX', 'WSSA0029', or empty string if uncertain)\n"
+            "9. extracted_price: Numeric price in Rupiah (integer) if visible in image (e.g. 249000000, 258000000, 135000000, 359000000, or null if no price text)\n"
+            "10. location_badge: Location / tag badge if visible on card (e.g. 'Ready In Bali', 'Consignment', or empty string)\n"
+            "11. full_title_text: Full product title text as written on the card/screenshot if visible (e.g. 'DATEJUST 41MM TWOTONE YELLOWGOLD WIMBLEDON DIAL (2022)', 'BIG BANG UNICO 42MM TITANIUM CERAMIC (2026)', 'YACHT-MASTER II 44MM TWOTONE ROSEGOLD (2018)', 'AIR KING (2025)')\n"
+            "12. search_query: Search keywords optimized for searching Shopify inventory (e.g. 'Panerai Radiomir Composite 8 Giorni PAM 339', 'Datejust 41 Wimbledon', 'Big Bang Unico 42mm Titanium Ceramic', 'Air King', 'Santos Medium')\n"
+            "13. photo_type: Determine whether this image is 'photo_owner' or 'photo_studio':\n"
             "   - 'photo_owner': Casual photo taken by owner (e.g. on pillow/cushion, bed, sofa, car interior, desk, or wrist).\n"
             "   - 'photo_studio': Professional photo with plain lightbox/studio background or on a watch stand.\n\n"
             "Respond STRICTLY in JSON format with keys:\n"
-            "brand, model, case_shape, year, dial_color, reference, extracted_price, location_badge, full_title_text, search_query, photo_type"
+            "brand, model, case_shape, dial_shape, dial_layout, year, dial_color, reference, extracted_price, location_badge, full_title_text, search_query, photo_type"
         )
 
         models_to_try = [
@@ -998,7 +1048,7 @@ def identify_watch_with_gemini(image_url=None, image_bytes=None, jpeg_thumbnail=
                                 parsed = json.loads(clean_json_str)
 
                             parsed["_image_bytes"] = image_bytes
-                            print(f"🤖 Gemini Vision ({model_name}) berhasil mengidentifikasi: {parsed.get('brand')} - {parsed.get('model')} (Bentuk: {parsed.get('case_shape')}, Tahun: {parsed.get('year')}, Harga: {parsed.get('extracted_price')}, Tipe Foto: {parsed.get('photo_type')})")
+                            print(f"🤖 Gemini Vision ({model_name}) berhasil mengidentifikasi: {parsed.get('brand')} - {parsed.get('model')} (Casing: {parsed.get('case_shape')}, Dial: {parsed.get('dial_shape')}/{parsed.get('dial_layout')}, Tahun: {parsed.get('year')}, Harga: {parsed.get('extracted_price')}, Tipe Foto: {parsed.get('photo_type')})")
                             return parsed
                 else:
                     print(f"⚠️ Gemini Vision ({model_name}) HTTP {res.status_code}: {res.text[:120]}")
@@ -1139,6 +1189,8 @@ def find_active_watch_in_shopify(gemini_info, user_caption=""):
     brand = (gemini_info.get("brand") or "").strip()
     model = (gemini_info.get("model") or "").strip()
     case_shape = (gemini_info.get("case_shape") or "").strip().lower()
+    dial_shape = (gemini_info.get("dial_shape") or "").strip().lower()
+    dial_layout = (gemini_info.get("dial_layout") or "").strip().lower()
     ref = (gemini_info.get("reference") or "").strip()
     dial = (gemini_info.get("dial_color") or "").strip()
     year = (gemini_info.get("year") or "").strip()
@@ -1318,6 +1370,35 @@ def find_active_watch_in_shopify(gemini_info, user_caption=""):
                         matched_shape_kws = SHAPE_KEYWORDS_MAP.get(case_shape, [])
                         if matched_shape_kws and any(kw in title_upper for kw in matched_shape_kws):
                             score += 6000  # Bonus kecocokan siluet dan bentuk case
+
+                    # 6c. Kecocokan Bentuk Dial & Pola / Tekstur / Tata Letak Dial (Dial Shape & Layout Matching)
+                    if dial_layout or dial_shape:
+                        if "wimbledon" in dial_layout and "WIMBLEDON" in title_upper:
+                            score += 8000
+                        if any(w in dial_layout for w in ["tapisserie", "waffle"]) and any(m in title_upper for m in ["ROYAL OAK", "OFFSHORE"]):
+                            score += 6000
+                        if "wave" in dial_layout and any(m in title_upper for m in ["DIVER 300M", "300M", "SEAMASTER"]):
+                            score += 6000
+                        if "teak" in dial_layout and "AQUA TERRA" in title_upper:
+                            score += 6000
+                        if any(w in dial_layout for w in ["sandwich", "small seconds"]) and any(m in title_upper for m in ["LUMINOR", "MARINA", "RADIOMIR"]):
+                            score += 5000
+                        if any(w in dial_layout for w in ["skeleton", "openwork"]) and any(m in title_upper for m in ["SKELETON", "UNICO"]):
+                            score += 5000
+                        if any(w in dial_layout for w in ["aeronautical", "air-king", "air king"]) and any(m in title_upper for m in ["AIR KING", "AIR-KING"]):
+                            score += 6000
+                        if "meteorite" in dial_layout and "METEORITE" in title_upper:
+                            score += 8000
+                        if "eagle iris" in dial_layout and "ALPINE EAGLE" in title_upper:
+                            score += 6000
+                        if "california" in dial_layout and "CALIFORNIA" in title_upper:
+                            score += 8000
+
+                        # Kecocokan geometri bukaan dial
+                        if dial_shape == "square" and any(k in title_upper for k in ["SANTOS", "PANTHERE", "PANTHÈRE", "SQUARE BANG"]):
+                            score += 4000
+                        elif dial_shape == "rectangular" and any(k in title_upper for k in ["TANK", "REVERSO"]):
+                            score += 4000
 
                     # 7. Penyesuaian Lokasi Bali
                     if is_bali_requested:

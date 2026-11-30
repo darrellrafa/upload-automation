@@ -936,5 +936,93 @@ class TestWatchIdentificationAndQuickReplies(unittest.TestCase):
         self.assertEqual(best["sku"], "1111111")
         self.assertEqual(best["title"], "SANTOS DE CARTIER MEDIUM STEEL")
 
+    def test_dial_shapes_and_patterns_knowledge_base(self):
+        """Memverifikasi bahwa basis pengetahuan bentuk dan pola/tekstur dial lengkap."""
+        dial_kb = flask_app.DIAL_SHAPES_AND_PATTERNS_KNOWLEDGE
+        self.assertIsNotNone(dial_kb)
+        self.assertIn("1. DIAL GEOMETRIC SHAPE", dial_kb)
+        self.assertIn("2. DIAL TEXTURES, PATTERNS & FINISHES", dial_kb)
+        self.assertIn("3. DIAL LAYOUT, NUMERALS & SUBDIAL CONFIGURATIONS", dial_kb)
+        self.assertIn("Tapisserie / Waffle", dial_kb)
+        self.assertIn("Wave Pattern", dial_kb)
+        self.assertIn("Teak Deck", dial_kb)
+        self.assertIn("Sandwich Dial", dial_kb)
+        self.assertIn("Wimbledon Dial", dial_kb)
+        self.assertIn("California Dial", dial_kb)
+        self.assertIn("Aeronautical 5-Minute", dial_kb)
+        self.assertIn("Eagle Iris", dial_kb)
+        self.assertIn("Meteorite Dial", dial_kb)
+
+    @patch("flask_app.get_shopify_token", return_value="dummy_token")
+    @patch("requests.post")
+    def test_dial_layout_matching_boost_in_shopify_search(self, mock_post, mock_token):
+        """Memverifikasi bahwa dial_layout memberikan boost skor pada model yang memiliki tekstur/tata letak dial spesifik."""
+        mock_candidates = {
+            "data": {
+                "products": {
+                    "edges": [
+                        {
+                            "node": {
+                                "id": "gid://shopify/Product/10",
+                                "title": "SEAMASTER DIVER 300M CO-AXIAL MASTER CHRONOMETER BLACK DIAL",
+                                "tags": ["men", "omega"],
+                                "status": "ACTIVE",
+                                "createdAt": "2026-01-01T00:00:00Z",
+                                "featuredImage": {"url": "https://img.com/diver300m.jpg"},
+                                "variants": {
+                                    "edges": [{
+                                        "node": {
+                                            "id": "gid://shopify/ProductVariant/10",
+                                            "sku": "OMG-300M",
+                                            "price": "75000000",
+                                            "inventoryQuantity": 1
+                                        }
+                                    }]
+                                }
+                            }
+                        },
+                        {
+                            "node": {
+                                "id": "gid://shopify/Product/20",
+                                "title": "CONSTELLATION GLOBEMASTER CO-AXIAL BLACK DIAL",
+                                "tags": ["men", "omega"],
+                                "status": "ACTIVE",
+                                "createdAt": "2026-01-01T00:00:00Z",
+                                "featuredImage": {"url": "https://img.com/constellation.jpg"},
+                                "variants": {
+                                    "edges": [{
+                                        "node": {
+                                            "id": "gid://shopify/ProductVariant/20",
+                                            "sku": "OMG-CONST",
+                                            "price": "75000000",
+                                            "inventoryQuantity": 1
+                                        }
+                                    }]
+                                }
+                            }
+                        }
+                    ]
+                }
+            }
+        }
+        mock_res = MagicMock()
+        mock_res.status_code = 200
+        mock_res.json.return_value = mock_candidates
+        mock_post.return_value = mock_res
+
+        # Uji deteksi tekstur 'Wave Pattern' yang mengunggulkan Seamaster Diver 300M
+        gemini_info_wave = {
+            "brand": "Omega",
+            "model": "Seamaster",
+            "case_shape": "Round",
+            "dial_shape": "Round",
+            "dial_layout": "Wave Pattern (Laser-Engraved)",
+            "search_query": "Omega Seamaster"
+        }
+        best = flask_app.find_active_watch_in_shopify(gemini_info_wave)
+        self.assertIsNotNone(best)
+        self.assertEqual(best["sku"], "OMG-300M")
+        self.assertIn("SEAMASTER DIVER 300M", best["title"])
+
 if __name__ == "__main__":
     unittest.main()
