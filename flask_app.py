@@ -33,7 +33,7 @@ LUXURY_WATCH_BRANDS = [
     ("OMEGA", ["OMEGA", "SPEEDMASTER", "SEAMASTER", "CONSTELLATION", "DE VILLE"]),
     ("TUDOR", ["TUDOR", "BLACK BAY", "PELAGOS"]),
     ("CARTIER", ["CARTIER", "SANTOS", "TANK", "BALLON BLEU", "PANTHERE", "PASHA"]),
-    ("IWC", ["IWC", "SCHAFFHAUSEN", "PORTUGIESER", "PILOT", "PORTOFINO", "INGENIEUR", "BIG PILOT"]),
+    ("IWC", ["IWC", "SCHAFFHAUSEN", "PORTUGIESER", "PILOT", "PORTOFINO", "INGENIEUR", "BIG PILOT", "TOP GUN", "SPITFIRE", "MARK XVIII", "MARK XX", "PETIT PRINCE", "LAKE TAHOE", "MOJAVE DESERT"]),
     ("PANERAI", ["PANERAI", "LUMINOR", "RADIOMIR", "SUBMERSIBLE"]),
     ("BREITLING", ["BREITLING", "NAVITIMER", "CHRONOMAT", "SUPEROCEAN", "AVENGER"]),
     ("TAG HEUER", ["TAG HEUER", "TAG", "CARRERA", "MONACO", "AQUARACER", "AUTAVIA"]),
@@ -915,6 +915,67 @@ DIAL_SHAPES_AND_PATTERNS_KNOWLEDGE = (
     "   • Floating Diamonds: Chopard Happy Sport (loose brilliant-cut diamonds gliding freely over the dial between two sapphire crystals)."
 )
 
+# ==============================================================================
+# BASIS PENGETAHUAN SPESIFIK MODEL IWC PILOT DI IDWX (SHAPE, BENTUK DIAL & WARNA)
+# ==============================================================================
+IWC_PILOT_MODELS_KNOWLEDGE = (
+    "IDWX IWC PILOT'S WATCH COLLECTION — DETAILED CASE SHAPE, DIAL SHAPE/LAYOUT & COLORWAY GUIDE:\n"
+    "All IWC Pilot watches share a ROUND case and ROUND cockpit instrument dial with the signature luminous triangle flanked by two dots at 12 o'clock and bold Arabic numerals. Use the exact crown, pusher, subdial, material, and colorway cues below to distinguish every IDWX IWC Pilot model:\n\n"
+    "1. BIG PILOT'S WATCH 46MM (7 DAYS POWER RESERVE) — Ref. IW500201, IW500401, IW501001, IW501002, IW501007, IW501015, IW502001, IW502003:\n"
+    "   • Case Shape & Crown: Oversized 46.2mm ROUND case with unmistakable giant conical/diamond-shaped fluted onion crown at 3 o'clock (Steel, Titanium for Safari, or Matte Black Ceramic for TOP GUN / Rodeo Drive).\n"
+    "   • Dial Shape & Layout: ROUND dial featuring a large circular 7-DAYS POWER RESERVE subdial at 3 o'clock (with red warning zone at day 1) and rectangular date aperture at 6 o'clock; bold propeller/lozenge hands.\n"
+    "   • Colors: Matte Black dial (IW500201 / IW500401 / IW501001 / TOP GUN Ceramic IW502001), Midnight Blue sunburst ('Le Petit Prince' IW501002 & 'Rodeo Drive' Black Ceramic IW502003), Racing Green sunburst (IW501015), Olive/Matte Black with vintage beige lume ('Safari' Tribute to 5002 IW501007).\n\n"
+    "2. BIG PILOT'S WATCH 43MM (TIME-ONLY) — Ref. IW329306:\n"
+    "   • Case Shape & Crown: 43mm ROUND brushed steel case with signature oversized conical diamond crown at 3 o'clock.\n"
+    "   • Dial Shape & Layout: Clean ROUND time-only dial — NO power reserve subdial at 3 o'clock and NO date window at 6 o'clock (key visual difference vs Big Pilot 46mm).\n"
+    "   • Colors: Racing Green sunburst dial (IW329306), plus Blue or Matte Black variants.\n\n"
+    "3. BIG PILOT'S WATCH PERPETUAL CALENDAR TOP GUN — Ref. IW503008 (Lake Tahoe), IW502902 (Black Ceramic):\n"
+    "   • Case Shape & Crown: Massive 46.5mm ROUND high-tech Ceramic case with giant conical diamond crown.\n"
+    "   • Dial Shape & Layout: ROUND 4-subdial Perpetual Calendar layout: Double Moonphase with aircraft silhouettes at 12 o'clock, Date + 7-Days Power Reserve at 3, Month at 6, Day + Small Seconds at 9, plus 4-digit Year window between 7 and 8 o'clock.\n"
+    "   • Colors: 'Lake Tahoe' WHITE Ceramic case + pitch-black dial + white rubber strap (IW503008); Matte BLACK Ceramic case + black dial with red accents (IW502902).\n\n"
+    "4. PILOT'S WATCH CHRONOGRAPH CLASSIC (39mm / 41mm / 42mm / 43mm) — Ref. IW370603, IW371701, IW377709, IW377710, IW378001, IW378002, IW378004, IW378005, IW388101, IW388102, IW388103, IW388109:\n"
+    "   • Case Shape & Pushers: ROUND case (39mm Flieger, 41mm, 42mm, or 43mm) in Steel or Bronze (IW388109) with straight screw-down crown and two cylindrical pump pushers at 2 & 4 o'clock.\n"
+    "   • Dial Shape & Layout: ROUND 12-6-9 Tri-Compax chronograph dial with Day-Date double window at 3 o'clock; red small seconds hand at 6 o'clock (in-house Cal. 69385: IW3881xx / IW3780xx) or at 9 o'clock (older IW3706/3717/3777).\n"
+    "   • Colors: Matte Black dial (IW370603, IW371701, IW377709/10, IW378001/02), Deep Blue sunburst dial (IW388101/02, IW378004, Bronze case + Blue dial IW388109), Racing Green sunburst dial (IW388103, IW378005).\n\n"
+    "5. PILOT'S WATCH CHRONOGRAPH TOP GUN (CERAMIC & SQUADRON EDITIONS) — Ref. IW389001, IW389002, IW389101, IW389105, IW389106, IW389107, IW389108, IW389401, IW389402, IW388003:\n"
+    "   • Case Shape & Material: ROUND Matte Ceramic case (41mm IW3894xx or 44.5mm IW3890xx / IW3891xx) with titanium/Ceratanium pushers & crown.\n"
+    "   • Dial Shape & Layout: ROUND cockpit chronograph dial with 12-6-9 subdials + Day-Date at 3 (or 12-6 Bi-Compax Flyback + Date on IW389001/IW389002); red small seconds hand or red jet counterweight. Squadron editions have patch insignia at 6 o'clock: 'Royal Maces' yellow/gold mace emblem (IW389107), 'Tophatters' red/black top-hat emblem (IW389108).\n"
+    "   • Signature Ceramic & Dial Colorways:\n"
+    "     - Classic TOP GUN: Matte BLACK Ceramic case + Matte Black dial + red accents (IW389001, IW389101, IW389401, Boutique IW388003).\n"
+    "     - 'Lake Tahoe': WHITE Ceramic case + pitch-black dial + white rubber strap (IW389105).\n"
+    "     - 'Woodland': DARK FOREST GREEN Ceramic case + dark green dial + matte black Ceratanium pushers & green strap (IW389106).\n"
+    "     - 'Mojave Desert': SAND / BEIGE Ceramic case + dark brown dial with sand/khaki numerals & beige strap (IW389402).\n"
+    "     - 'Miramar': METALLIC GREY Ceramic case + anthracite dial with inner red hour circle & outer minutes ring (IW389002).\n\n"
+    "6. PILOT'S WATCH CHRONOGRAPH SPITFIRE & DOUBLE CHRONOGRAPH (RATTRAPANTE) — Ref. IW387902, IW387903, IW371704, IW377719, IW371333:\n"
+    "   • Case Shape & Pushers: ROUND vintage case (41mm–43mm) in Warm Patina BRONZE (IW387902) or Brushed Steel. Spitfire Double Chronograph Rattrapante (IW371333) uniquely has a THIRD split-seconds pusher at 10 o'clock and twin central chrono hands.\n"
+    "   • Dial Shape & Layout: ROUND 12-6-9 chronograph dial with Day-Date at 3, vintage cream/faux-patina luminous markers, gold-plated hands on bronze model.\n"
+    "   • Colors: OLIVE GREEN dial + Bronze case (IW387902), Matte Black dial + Steel (IW387903, IW371704, Double Chrono IW371333), Slate/Ardoise Grey sunburst dial (IW377719).\n\n"
+    "7. PILOT'S WATCH CHRONOGRAPH 'LE PETIT PRINCE' & 'ANTOINE DE SAINT-EXUPÉRY' — Ref. IW377714, IW377713, IW387806:\n"
+    "   • Case Shape: ROUND 43mm Steel (or 18k Rose Gold IW387806) chronograph case.\n"
+    "   • Dial Shape & Layout: ROUND 12-6-9 subdials with Day-Date at 3 (or 12-6 Flyback IW387806), luminous applied markers.\n"
+    "   • Colors: MIDNIGHT BLUE sunburst dial + brown calfskin strap ('Le Petit Prince' IW377714); TOBACCO BROWN sunburst dial ('Antoine de Saint-Exupéry' IW377713, IW387806).\n\n"
+    "8. PILOT'S WATCH CHRONOGRAPH 41 & PERFORMANCE CHRONOGRAPH 41 'MERCEDES-AMG / PETRONAS F1 TEAM' — Ref. IW388108, IW388305, IW388306:\n"
+    "   • Case Shape & Bezel: ROUND 41mm Matte Grade 5 Titanium (IW388108, IW388305) or Matte Black Ceratanium (IW388306). Performance Chronograph (IW388305/388306) uniquely features a FIXED BLACK CERAMIC TACHYMETER BEZEL around the dial.\n"
+    "   • Dial Shape & Layout: ROUND 12-6-9 chronograph subdials + Day-Date at 3; glossy black lacquer dial with recessed subdials on Performance Chrono.\n"
+    "   • Colors: Matte/Glossy BLACK dial with iconic PETRONAS TEAL / MINT GREEN printed numerals, hands & teal rubber strap (IW388108, Ceratanium IW388306); or Black dial with white/red accents + Titanium case/bracelet (AMG IW388305).\n\n"
+    "9. PILOT'S WATCH MARK XX (40mm) — Ref. IW328202, IW328203, IW328205, IW328210:\n"
+    "   • Case Shape: Clean 40mm ROUND slim bezel case in Brushed Steel or Matte Titanium (IW328210 Petronas F1).\n"
+    "   • Dial Shape & Layout: Clean ROUND 3-hand + Date window at 3 o'clock (crisp white date disc on steel editions; black date disc with teal numerals on Petronas), elongated cardinal markers at 12-3-6-9, rhodium-plated or black sword hands, NO subdials.\n"
+    "   • Colors: Deep BLUE sunburst (IW328203), Matte BLACK (IW328202), Racing GREEN sunburst (IW328205), Matte BLACK dial with PETRONAS TEAL/MINT GREEN numerals & teal rubber strap ('Mercedes-AMG Petronas F1 Team' IW328210).\n\n"
+    "10. PILOT'S WATCH MARK XVIII (40mm / 41mm) — Ref. IW327011, IW327006, IW327007, IW327012, IW324801, IW358305:\n"
+    "   • Case Shape: Classic 40mm ROUND case (39mm Ceratanium for Hodinkee IW324801; 41mm Black Ceramic for TOP GUN SFTI IW358305; Titanium for Heritage IW327006).\n"
+    "   • Dial Shape & Layout: Clean ROUND 3-hand + Date at 3 o'clock (Day-Date at 3 on Hodinkee IW324801); Tribute to Mark XI (IW327007) has rectangular vintage yellow/cream cardinal markers & flat-tip hour hand.\n"
+    "   • Colors: Matte BLACK dial (IW327011, Hodinkee IW324801, TOP GUN SFTI IW358305 with red jet-shaped seconds tip), Matte BLACK dial with beige vintage numerals & blued hands ('Heritage' Titanium IW327006), SILVER-PLATED dial (IW327012).\n\n"
+    "11. PILOT'S WATCH AUTOMATIC SPITFIRE (39mm), AUTOMATIC TOP GUN (41mm) & AUTOMATIC 36 (36mm) — Ref. IW326801, IW326802, IW326803, IW326901, IW324008:\n"
+    "   • Case Shape: Compact ROUND 39mm (Bronze IW326802 or Steel IW326801/03), 41mm Black Ceramic (TOP GUN IW326901), or 36mm Steel (Automatic 36 IW324008).\n"
+    "   • Dial Shape & Layout: Clean ROUND 3-hand + Date at 3; Spitfire carries red 'SPITFIRE' script above 6 & vintage cream lume; Automatic 36 has recessed concentric inner dial ring.\n"
+    "   • Colors: OLIVE GREEN dial + Bronze case (IW326802), Matte BLACK dial (IW326801/03, TOP GUN Ceramic IW326901), BLUE sunburst dial (Automatic 36 IW324008).\n\n"
+    "12. PILOT'S WATCH WORLDTIMER (45mm) & SPITFIRE UTC (39mm) — Ref. IW326201, IW325101:\n"
+    "   • Case Shape: ROUND Stainless Steel case (45mm Worldtimer IW326201; 39mm Spitfire UTC IW325101).\n"
+    "   • Dial Shape & Layout: ROUND travel dial — Worldtimer has an outer 24-city world time ring + inner black/white 24-hour day/night ring + triple-date arc at 3; Spitfire UTC has an arched curved 24-hour UTC window at 12 o'clock + date at 3.\n"
+    "   • Colors: Matte BLACK dial with white/red city & day-night indicators."
+)
+
 def identify_watch_with_gemini(image_url=None, image_bytes=None, jpeg_thumbnail=None, chat_id=None, id_message=None):
     """
     Menganalisis foto jam tangan menggunakan Gemini Vision multimodal (gemini-3.1-flash-lite / gemini-3.5-flash).
@@ -984,19 +1045,20 @@ def identify_watch_with_gemini(image_url=None, image_bytes=None, jpeg_thumbnail=
             "- Special Brand Guidance: Dials featuring 'MARINA MILITARE', 'LUMINOR', 'RADIOMIR', '8 GIORNI BREVETTATO', or 'CALIFORNIA' belong to brand 'Panerai' (Officine Panerai). Identify specific PAM references (e.g. PAM 339, PAM 968, PAM 384, etc.) whenever possible.\n\n"
             f"{WATCH_SILHOUETTES_AND_SHAPES_KNOWLEDGE}\n\n"
             f"{DIAL_SHAPES_AND_PATTERNS_KNOWLEDGE}\n\n"
+            f"{IWC_PILOT_MODELS_KNOWLEDGE}\n\n"
             "Identify:\n"
-            "1. brand: Brand name (e.g. Rolex, Panerai, Hublot, Patek Philippe, Audemars Piguet, Omega, Tudor, Cartier, Franck Muller, Richard Mille, etc.)\n"
-            "2. model: Model / Series / Collection (e.g. Radiomir Composite 8 Giorni 47mm, Datejust 41, Big Bang Unico 42mm, Santos de Cartier, Royal Oak 41mm, Air King, Yacht-Master II 44mm, Historiques American 1921, Submariner Date, etc.)\n"
+            "1. brand: Brand name (e.g. Rolex, Panerai, IWC, Hublot, Patek Philippe, Audemars Piguet, Omega, Tudor, Cartier, Franck Muller, Richard Mille, etc.)\n"
+            "2. model: Model / Series / Collection (e.g. Big Pilot 43mm, Big Pilot Perpetual Calendar Top Gun Lake Tahoe, Pilot Chronograph Spitfire Bronze, Pilot Mark XX Mercedes-AMG Petronas F1 Team, Radiomir Composite 8 Giorni 47mm, Datejust 41, Big Bang Unico 42mm, Santos de Cartier, Royal Oak 41mm, Air King, Yacht-Master II 44mm, Historiques American 1921, Submariner Date, etc.)\n"
             "3. case_shape: Dominant case silhouette ('Round', 'Square', 'Rectangular', 'Octagonal', 'Tonneau', 'Cushion', 'Asymmetrical')\n"
             "4. dial_shape: Geometric shape of the dial itself ('Round', 'Square', 'Rectangular', 'Tonneau', 'Oval', 'Asymmetrical')\n"
-            "5. dial_layout: Specific dial texture, pattern, or layout ('Tapisserie / Waffle', 'Horizontal Ribbed', 'Wave Pattern', 'Teak Deck', 'Sandwich with Small Seconds at 9', 'Clean Two-Hand Base Logo', 'Wimbledon Roman Markers', 'Aeronautical 3-6-9 + Minutes', 'Skeleton / Openworked', 'Tri-Compax 3-6-9 Subdials', 'Vertical 12-6 Subdials', 'Eagle Iris Texture', 'Sunburst', 'Lacquer / Enamel', 'Meteorite', etc.)\n"
+            "5. dial_layout: Specific dial texture, pattern, or layout ('Tapisserie / Waffle', 'Horizontal Ribbed', 'Wave Pattern', 'Teak Deck', 'Sandwich with Small Seconds at 9', 'Clean Two-Hand Base Logo', 'Wimbledon Roman Markers', 'Aeronautical 3-6-9 + Minutes', 'Skeleton / Openworked', 'Tri-Compax 3-6-9 Subdials', 'Vertical 12-6 Subdials', '12-6-9 Pilot Chronograph Day-Date', '4-Subdial Perpetual Calendar Double Moonphase', 'Big Pilot 7-Days Power Reserve at 3 + Date at 6', 'Clean Pilot 3-Hand + Date at 3', 'Big Pilot 43 Time-Only No Date', 'Double Chronograph Rattrapante', 'Eagle Iris Texture', 'Sunburst', 'Lacquer / Enamel', 'Meteorite', etc.)\n"
             "6. year: Release / catalog year as a 4-digit string if visible in text or recognized (e.g. '2022', '2018', '2025', '2026', or empty string if uncertain)\n"
-            "7. dial_color: Dial color / key dial features (e.g. 'Wimbledon', 'Slate Grey', 'Black', 'Blue', 'Brown', 'Skeleton', 'Silver', 'Salmon', etc.)\n"
-            "8. reference: Reference or case number if visible or recognized (e.g. 'PAM 339', 'PAM00339', '126333', '116681', '126900', '441.NM.1170.RX', 'WSSA0029', or empty string if uncertain)\n"
+            "7. dial_color: Dial color / key dial & case colorway features (e.g. 'Wimbledon', 'Slate Grey', 'Black', 'Blue', 'Racing Green', 'Olive Green', 'Tobacco Brown', 'Black with Petronas Teal Numerals', 'White Ceramic Lake Tahoe', 'Woodland Green Ceramic', 'Mojave Desert Sand Ceramic', 'Skeleton', 'Silver', 'Salmon', etc.)\n"
+            "8. reference: Reference or case number if visible or recognized (e.g. 'IW329306', 'IW503008', 'IW387902', 'IW328210', 'IW389101', 'PAM 339', '126333', '116681', '126900', '441.NM.1170.RX', 'WSSA0029', or empty string if uncertain)\n"
             "9. extracted_price: Numeric price in Rupiah (integer) if visible in image (e.g. 249000000, 258000000, 135000000, 359000000, or null if no price text)\n"
             "10. location_badge: Location / tag badge if visible on card (e.g. 'Ready In Bali', 'Consignment', or empty string)\n"
             "11. full_title_text: Full product title text as written on the card/screenshot if visible (e.g. 'DATEJUST 41MM TWOTONE YELLOWGOLD WIMBLEDON DIAL (2022)', 'BIG BANG UNICO 42MM TITANIUM CERAMIC (2026)', 'YACHT-MASTER II 44MM TWOTONE ROSEGOLD (2018)', 'AIR KING (2025)')\n"
-            "12. search_query: Search keywords optimized for searching Shopify inventory (e.g. 'Panerai Radiomir Composite 8 Giorni PAM 339', 'Datejust 41 Wimbledon', 'Big Bang Unico 42mm Titanium Ceramic', 'Air King', 'Santos Medium')\n"
+            "12. search_query: Search keywords optimized for searching Shopify inventory (e.g. 'IWC Big Pilot 43mm Green Dial IW329306', 'IWC Pilot Mark XX Petronas Titanium IW328210', 'Panerai Radiomir Composite 8 Giorni PAM 339', 'Datejust 41 Wimbledon', 'Big Bang Unico 42mm Titanium Ceramic', 'Air King', 'Santos Medium')\n"
             "13. photo_type: Determine whether this image is 'photo_owner' or 'photo_studio':\n"
             "   - 'photo_owner': Casual photo taken by owner (e.g. on pillow/cushion, bed, sofa, car interior, desk, or wrist).\n"
             "   - 'photo_studio': Professional photo with plain lightbox/studio background or on a watch stand.\n\n"
@@ -1399,6 +1461,38 @@ def find_active_watch_in_shopify(gemini_info, user_caption=""):
                             score += 4000
                         elif dial_shape == "rectangular" and any(k in title_upper for k in ["TANK", "REVERSO"]):
                             score += 4000
+
+                    # 6d. Kecocokan Submodel, Tata Letak Dial & Colorway IWC Pilot
+                    combined_iwc_signals = f"{brand} {model} {dial_layout} {dial}".lower()
+                    if any(k in combined_iwc_signals for k in ["iwc", "pilot", "top gun", "spitfire", "mark xx", "mark xviii", "petit prince"]):
+                        if "lake tahoe" in combined_iwc_signals and "LAKE TAHOE" in title_upper:
+                            score += 10000
+                        if "woodland" in combined_iwc_signals and "WOODLAND" in title_upper:
+                            score += 10000
+                        if "mojave" in combined_iwc_signals and "MOJAVE" in title_upper:
+                            score += 10000
+                        if any(k in combined_iwc_signals for k in ["petronas", "teal", "mint green"]) and "PETRONAS" in title_upper:
+                            score += 10000
+                        if any(k in combined_iwc_signals for k in ["perpetual calendar", "double moonphase", "4-subdial"]) and "PERPETUAL CALENDAR" in title_upper:
+                            score += 9000
+                        if any(k in combined_iwc_signals for k in ["double chronograph", "rattrapante", "10 o'clock"]) and "DOUBLE CHRONOGRAPH" in title_upper:
+                            score += 9000
+                        if "spitfire" in combined_iwc_signals and "SPITFIRE" in title_upper:
+                            score += 6000
+                        if "bronze" in combined_iwc_signals and "BRONZE" in title_upper:
+                            score += 6000
+                        if "top gun" in combined_iwc_signals and "TOP GUN" in title_upper:
+                            score += 6000
+                        if any(k in combined_iwc_signals for k in ["7-days", "7 days", "power reserve"]) and ("7 DAYS" in title_upper or ("BIG PILOT" in title_upper and "43" not in title_upper)):
+                            score += 6000
+                        if any(k in combined_iwc_signals for k in ["43 time-only", "no date", "big pilot 43"]) and ("43MM" in title_upper or "43 " in title_upper):
+                            score += 6000
+                        if "tachymeter" in combined_iwc_signals and "PERFORMANCE" in title_upper:
+                            score += 8000
+                        if "petit prince" in combined_iwc_signals and "PETIT PRINCE" in title_upper:
+                            score += 8000
+                        if any(k in combined_iwc_signals for k in ["exupery", "exupéry", "tobacco brown"]) and ("EXUPERY" in title_upper or "EXUPÉRY" in title_upper):
+                            score += 8000
 
                     # 7. Penyesuaian Lokasi Bali
                     if is_bali_requested:

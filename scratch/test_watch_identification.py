@@ -1024,5 +1024,106 @@ class TestWatchIdentificationAndQuickReplies(unittest.TestCase):
         self.assertEqual(best["sku"], "OMG-300M")
         self.assertIn("SEAMASTER DIVER 300M", best["title"])
 
+    def test_iwc_pilot_models_knowledge_base_and_brand_detection(self):
+        """Memverifikasi kelengkapan knowledge base IWC Pilot (shape, dial, warna) & deteksi brand."""
+        iwc_kb = flask_app.IWC_PILOT_MODELS_KNOWLEDGE
+        self.assertIsNotNone(iwc_kb)
+        for expected in [
+            "BIG PILOT'S WATCH 46MM",
+            "BIG PILOT'S WATCH 43MM",
+            "BIG PILOT'S WATCH PERPETUAL CALENDAR TOP GUN",
+            "PILOT'S WATCH CHRONOGRAPH CLASSIC",
+            "PILOT'S WATCH CHRONOGRAPH TOP GUN",
+            "Lake Tahoe",
+            "Woodland",
+            "Mojave Desert",
+            "Miramar",
+            "SPITFIRE",
+            "DOUBLE CHRONOGRAPH",
+            "LE PETIT PRINCE",
+            "SAINT-EXUPÉRY",
+            "PETRONAS",
+            "MARK XX",
+            "MARK XVIII",
+            "AUTOMATIC SPITFIRE",
+            "WORLDTIMER"
+        ]:
+            self.assertIn(expected, iwc_kb)
+
+        # Deteksi brand IWC dari nama submodel
+        self.assertEqual(detect_watch_brand("TOP GUN LAKE TAHOE WHITE CERAMIC"), "IWC")
+        self.assertEqual(detect_watch_brand("MARK XX BLUE DIAL (2023)"), "IWC")
+        self.assertEqual(detect_watch_brand("SPITFIRE BRONZE GREEN DIAL"), "IWC")
+
+    @patch("flask_app.get_shopify_token", return_value="dummy_token")
+    @patch("requests.post")
+    def test_iwc_pilot_colorway_and_dial_layout_scoring(self, mock_post, mock_token):
+        """Memverifikasi scoring submodel, warna, dan layout dial IWC Pilot di Shopify."""
+        mock_candidates = {
+            "data": {
+                "products": {
+                    "edges": [
+                        {
+                            "node": {
+                                "id": "gid://shopify/Product/101",
+                                "title": "PILOT MARK XX BLUE DIAL (2023)",
+                                "tags": ["men", "iwc"],
+                                "status": "ACTIVE",
+                                "createdAt": "2026-01-01T00:00:00Z",
+                                "featuredImage": {"url": "https://img.com/markxx-blue.jpg"},
+                                "variants": {
+                                    "edges": [{
+                                        "node": {
+                                            "id": "gid://shopify/ProductVariant/101",
+                                            "sku": "IWC-MARKXX-BLUE",
+                                            "price": "55800000",
+                                            "inventoryQuantity": 1
+                                        }
+                                    }]
+                                }
+                            }
+                        },
+                        {
+                            "node": {
+                                "id": "gid://shopify/Product/102",
+                                "title": "PILOT MARK XX 'MERCEDES-AMG PETRONAS F1 TEAM' TITANIUM (2025)",
+                                "tags": ["men", "iwc"],
+                                "status": "ACTIVE",
+                                "createdAt": "2026-01-01T00:00:00Z",
+                                "featuredImage": {"url": "https://img.com/markxx-petronas.jpg"},
+                                "variants": {
+                                    "edges": [{
+                                        "node": {
+                                            "id": "gid://shopify/ProductVariant/102",
+                                            "sku": "IWC-MARKXX-PETRONAS",
+                                            "price": "89500000",
+                                            "inventoryQuantity": 1
+                                        }
+                                    }]
+                                }
+                            }
+                        }
+                    ]
+                }
+            }
+        }
+        mock_res = MagicMock()
+        mock_res.status_code = 200
+        mock_res.json.return_value = mock_candidates
+        mock_post.return_value = mock_res
+
+        gemini_petronas = {
+            "brand": "IWC",
+            "model": "Pilot Mark XX",
+            "case_shape": "Round",
+            "dial_shape": "Round",
+            "dial_layout": "Clean Pilot 3-Hand + Date at 3",
+            "dial_color": "Black with Petronas Teal Numerals",
+            "search_query": "IWC Pilot Mark XX"
+        }
+        best = flask_app.find_active_watch_in_shopify(gemini_petronas)
+        self.assertIsNotNone(best)
+        self.assertEqual(best["sku"], "IWC-MARKXX-PETRONAS")
+
 if __name__ == "__main__":
     unittest.main()
