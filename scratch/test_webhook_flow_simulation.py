@@ -53,9 +53,12 @@ class TestWebhookFlowSimulation(unittest.TestCase):
         }
         mock_sheet.return_value = ("PHOTO STUDIO (Baris 2819)", "Nama : Said\nNo Hp : 081200000000\nBrand/Ref No: Omega ed white 321")
 
-        # 1. Staff sends watch photo with "identifikasi" keyword
+        # 1. Staff sends watch photo with bot tag + "identifikasi" keyword in group chat
         photo_payload = {
             "typeWebhook": "incomingMessageReceived",
+            "instanceData": {
+                "wid": "6281234567890@c.us"
+            },
             "idMessage": "msg-001",
             "senderData": {
                 "chatId": chat_id,
@@ -65,7 +68,7 @@ class TestWebhookFlowSimulation(unittest.TestCase):
                 "typeMessage": "imageMessage",
                 "fileMessageData": {
                     "downloadUrl": "https://example.com/watch.jpg",
-                    "caption": "identifikasi"
+                    "caption": "@6281234567890 identifikasi"
                 }
             }
         }
@@ -153,6 +156,9 @@ class TestWebhookFlowSimulation(unittest.TestCase):
 
         photo_payload = {
             "typeWebhook": "incomingMessageReceived",
+            "instanceData": {
+                "wid": "6281234567890@c.us"
+            },
             "idMessage": "msg-sm-001",
             "senderData": {
                 "chatId": chat_id,
@@ -162,7 +168,7 @@ class TestWebhookFlowSimulation(unittest.TestCase):
                 "typeMessage": "imageMessage",
                 "fileMessageData": {
                     "downloadUrl": "https://example.com/watch.jpg",
-                    "caption": "identifikasi"
+                    "caption": "@6281234567890 identifikasi"
                 }
             }
         }
@@ -320,9 +326,12 @@ class TestWebhookFlowSimulation(unittest.TestCase):
             "variant_node": {"sku": "CPO-280826-03"}
         }
 
-        # Staff mengirim foto dengan caption "identifikasi ready in bali"
+        # Staff mengirim foto dengan tag bot + caption "identifikasi ready in bali" di group chat
         photo_payload = {
             "typeWebhook": "incomingMessageReceived",
+            "instanceData": {
+                "wid": "6281234567890@c.us"
+            },
             "idMessage": "msg-bali-01",
             "senderData": {
                 "chatId": chat_id,
@@ -332,7 +341,7 @@ class TestWebhookFlowSimulation(unittest.TestCase):
                 "typeMessage": "imageMessage",
                 "fileMessageData": {
                     "downloadUrl": "https://example.com/bali_ym.jpg",
-                    "caption": "identifikasi ready in bali"
+                    "caption": "@6281234567890 identifikasi ready in bali"
                 }
             }
         }
@@ -820,6 +829,158 @@ class TestWebhookFlowSimulation(unittest.TestCase):
         self.assertEqual(code, 200)
         self.assertEqual(res.get("status"), "ignored")
         self.assertEqual(res.get("reason"), "Duplicate message ID")
+
+    @patch("flask_app.kirim_balasan_wa")
+    @patch("flask_app.identify_watch_with_gemini")
+    def test_group_chat_identification_ignored_without_bot_tag(self, mock_gemini, mock_kirim_wa):
+        """Di group chat (@g.us), foto + 'identifikasi' tanpa tag kontak bot harus diabaikan."""
+        chat_id = "test-group@g.us"
+
+        # 1. Tanpa tag sama sekali
+        payload_no_tag = {
+            "typeWebhook": "incomingMessageReceived",
+            "instanceData": {"wid": "6281234567890@c.us"},
+            "idMessage": "msg-notag-001",
+            "senderData": {"chatId": chat_id, "senderName": "Dylan Baru"},
+            "messageData": {
+                "typeMessage": "imageMessage",
+                "fileMessageData": {
+                    "downloadUrl": "https://example.com/watch.jpg",
+                    "caption": "identifikasi"
+                }
+            }
+        }
+        flask_app.request.get_json = MagicMock(return_value=payload_no_tag)
+        res, code = wa_webhook()
+        self.assertEqual(code, 200)
+        self.assertEqual(res.get("status"), "ignored")
+        self.assertEqual(res.get("reason"), "Bot must be tagged/mentioned for identification in group chat")
+        mock_gemini.assert_not_called()
+        mock_kirim_wa.assert_not_called()
+
+        # 2. Men-tag orang lain (bukan nomor bot)
+        payload_other_tag = {
+            "typeWebhook": "incomingMessageReceived",
+            "instanceData": {"wid": "6281234567890@c.us"},
+            "idMessage": "msg-notag-002",
+            "senderData": {"chatId": chat_id, "senderName": "Dylan Baru"},
+            "messageData": {
+                "typeMessage": "imageMessage",
+                "fileMessageData": {
+                    "downloadUrl": "https://example.com/watch.jpg",
+                    "caption": "@6289999999999 identifikasi"
+                }
+            }
+        }
+        flask_app.request.get_json = MagicMock(return_value=payload_other_tag)
+        res2, code2 = wa_webhook()
+        self.assertEqual(code2, 200)
+        self.assertEqual(res2.get("status"), "ignored")
+        self.assertEqual(res2.get("reason"), "Bot must be tagged/mentioned for identification in group chat")
+        mock_gemini.assert_not_called()
+
+    @patch("flask_app.kirim_balasan_wa")
+    @patch("flask_app.get_blogger_service", return_value=None)
+    @patch("flask_app.resolve_watch_spreadsheet_location", return_value=("ALL STOCK (Baris 10)", "", "OwnerA", ""))
+    @patch("flask_app.find_active_watch_in_shopify")
+    @patch("flask_app.identify_watch_with_gemini")
+    def test_group_chat_identification_succeeds_with_mentioned_jid_and_lid(self, mock_gemini, mock_shopify, mock_sheet, mock_blog, mock_kirim_wa):
+        """Di group chat (@g.us), tag bot via mentionedJid / LID harus berhasil memicu identifikasi."""
+        chat_id = "test-group@g.us"
+        mock_gemini.return_value = {"brand": "IWC", "model": "Pilot Mark XX"}
+        mock_shopify.return_value = {
+            "title": "PILOT MARK XX BLUE DIAL (2023)",
+            "sku": "7027823",
+            "numeric_price": 55800000.0,
+            "formatted_price": "Rp 55,800,000",
+            "product_node": {"id": "10", "title": "PILOT MARK XX BLUE DIAL (2023)"},
+            "variant_node": {"sku": "7027823"}
+        }
+
+        payload_lid = {
+            "typeWebhook": "incomingMessageReceived",
+            "instanceData": {"wid": "6281234567890@c.us", "lid": "215847382910456@lid"},
+            "idMessage": "msg-lid-001",
+            "senderData": {"chatId": chat_id, "senderName": "Dylan Baru"},
+            "messageData": {
+                "typeMessage": "imageMessage",
+                "fileMessageData": {
+                    "downloadUrl": "https://example.com/watch.jpg",
+                    "caption": "@215847382910456 identifikasi",
+                    "contextInfo": {
+                        "mentionedJid": ["215847382910456@lid"]
+                    }
+                }
+            }
+        }
+        flask_app.request.get_json = MagicMock(return_value=payload_lid)
+        res, code = wa_webhook()
+        self.assertEqual(code, 200)
+        self.assertEqual(res.get("status"), "success")
+        self.assertEqual(res.get("action"), "identify_watch")
+        mock_gemini.assert_called_once()
+
+    @patch("flask_app.kirim_balasan_wa")
+    @patch("flask_app.get_blogger_service", return_value=None)
+    @patch("flask_app.resolve_watch_spreadsheet_location", return_value=("ALL STOCK (Baris 11)", "", "OwnerB", ""))
+    @patch("flask_app.find_active_watch_in_shopify")
+    @patch("flask_app.identify_watch_with_gemini")
+    def test_private_chat_identification_succeeds_without_bot_tag(self, mock_gemini, mock_shopify, mock_sheet, mock_blog, mock_kirim_wa):
+        """Di private chat (@c.us), identifikasi tetap berjalan langsung tanpa perlu tag kontak bot."""
+        chat_id = "628555123456@c.us"
+        mock_gemini.return_value = {"brand": "Rolex", "model": "Air King"}
+        mock_shopify.return_value = {
+            "title": "AIR KING (2025)",
+            "sku": "CPO-231026-02",
+            "numeric_price": 135000000.0,
+            "formatted_price": "Rp 135,000,000",
+            "product_node": {"id": "11", "title": "AIR KING (2025)"},
+            "variant_node": {"sku": "CPO-231026-02"}
+        }
+
+        payload_pc = {
+            "typeWebhook": "incomingMessageReceived",
+            "instanceData": {"wid": "6281234567890@c.us"},
+            "idMessage": "msg-pc-001",
+            "senderData": {"chatId": chat_id, "senderName": "Dylan Baru"},
+            "messageData": {
+                "typeMessage": "imageMessage",
+                "fileMessageData": {
+                    "downloadUrl": "https://example.com/watch.jpg",
+                    "caption": "identifikasi"
+                }
+            }
+        }
+        flask_app.request.get_json = MagicMock(return_value=payload_pc)
+        with patch.object(flask_app, "TARGET_GROUP_ID", "test-group@g.us, 628555123456@c.us"):
+            res, code = wa_webhook()
+        self.assertEqual(code, 200)
+        self.assertEqual(res.get("status"), "success")
+        self.assertEqual(res.get("action"), "identify_watch")
+        mock_gemini.assert_called_once()
+
+    @patch("flask_app.kirim_balasan_wa")
+    @patch("flask_app.identify_watch_with_gemini")
+    def test_group_chat_photo_bare_action_requires_bot_tag(self, mock_gemini, mock_kirim_wa):
+        """Di group chat (@g.us), foto + caption 'sold' tanpa SKU dan tanpa tag bot tidak memicu identifikasi AI."""
+        chat_id = "test-group@g.us"
+        payload_untagged_action = {
+            "typeWebhook": "incomingMessageReceived",
+            "instanceData": {"wid": "6281234567890@c.us"},
+            "idMessage": "msg-act-notag-001",
+            "senderData": {"chatId": chat_id, "senderName": "Dylan Baru"},
+            "messageData": {
+                "typeMessage": "imageMessage",
+                "fileMessageData": {
+                    "downloadUrl": "https://example.com/watch.jpg",
+                    "caption": "sold"
+                }
+            }
+        }
+        flask_app.request.get_json = MagicMock(return_value=payload_untagged_action)
+        res, code = wa_webhook()
+        self.assertEqual(code, 200)
+        mock_gemini.assert_not_called()
 
 if __name__ == "__main__":
     unittest.main()

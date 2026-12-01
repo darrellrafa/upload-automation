@@ -158,6 +158,23 @@ EXCLUDED_IDENTIFICATION_TARGETS = [
     t.strip().lower() for t in os.getenv("EXCLUDED_IDENTIFICATION_TARGETS", "120363000000000001@g.us, 120363000000000001").split(",") if t.strip()
 ]
 
+# Identitas kontak Bot WhatsApp (opsional override via .env selain auto-detect dari instanceData.wid & getWaSettings)
+BOT_WHATSAPP_IDENTIFIERS_ENV = [
+    x.strip().lower()
+    for x in (
+        os.getenv("BOT_WHATSAPP_IDENTIFIERS", "").split(",")
+        + os.getenv("BOT_WHATSAPP_NUMBER", "").split(",")
+        + os.getenv("BOT_WHATSAPP_LID", "").split(",")
+    )
+    if x.strip()
+]
+BOT_MENTION_NAMES_ENV = [
+    x.strip().lower()
+    for x in os.getenv("BOT_MENTION_NAMES", "").split(",")
+    if x.strip()
+]
+_BOT_WA_IDENTITY_CACHE = {"fetched": False, "jids": set(), "digits": set()}
+
 # Gemini API Key & Vision Multimodal
 GEMINI_API_KEY = os.getenv("GEMINI_API_KEY", "").strip()
 
@@ -695,6 +712,150 @@ def is_chat_excluded_from_identification(chat_id):
         if clean_id == ex_clean or base_id == ex_base or ex_base in clean_id:
             return True
     return False
+
+def is_group_chat(chat_id):
+    """Mengecek apakah chatId berasal dari group chat WhatsApp (akhiran @g.us)."""
+    return bool(chat_id and str(chat_id).strip().lower().endswith("@g.us"))
+
+def _register_bot_id(raw_val, jids_set, digits_set):
+    """Mengekstrak JID penuh dan angka nomor/LID dari string identitas WhatsApp bot."""
+    if not raw_val or not isinstance(raw_val, str):
+        return
+    clean = raw_val.strip().lower()
+    if not clean:
+        return
+    jids_set.add(clean)
+    base = clean.split("@")[0]
+    digits = re.sub(r'\D', '', base)
+    if len(digits) >= 7:
+        digits_set.add(digits)
+        # Tambahkan juga bentuk tanpa/dengan kode negara 62 jika relevan
+        if digits.startswith("62") and len(digits) >= 9:
+            digits_set.add("0" + digits[2:])
+        elif digits.startswith("0") and len(digits) >= 9:
+            digits_set.add("62" + digits[1:])
+
+def get_bot_whatsapp_identifiers(payload=None):
+    """
+    Mengumpulkan seluruh identitas WhatsApp milik bot (wid, lid, phone) dari:
+    1. Payload webhook Green API (instanceData.wid / instanceData.lid)
+    2. Konfigurasi opsional .env (BOT_WHATSAPP_IDENTIFIERS / BOT_WHATSAPP_NUMBER / BOT_WHATSAPP_LID)
+    3. Cache satu kali dari endpoint Green API getWaSettings (untuk mendukung mode @lid otomatis)
+    Mengembalikan tuple (bot_jids_set, bot_digits_set).
+    """
+    jids = set()
+    digits = set()
+
+    # 1. Dari payload webhook incomingMessageReceived (instanceData.wid / lid)
+    if isinstance(payload, dict):
+        inst_data = payload.get("instanceData") or {}
+        if isinstance(inst_data, dict):
+            for key in ("wid", "lid", "chatId", "phone"):
+                _register_bot_id(inst_data.get(key), jids, digits)
+
+    # 2. Dari environment variables opsional
+    for env_val in BOT_WHATSAPP_IDENTIFIERS_ENV:
+        _register_bot_id(env_val, jids, digits)
+
+    # 3. Dari cache / lazy lookup Green API getWaSettings (berguna untuk auto-detect @lid bot)
+    if not _BOT_WA_IDENTITY_CACHE["fetched"]:
+        _BOT_WA_IDENTITY_CACHE["fetched"] = True
+        if GREEN_API_ID_INSTANCE and GREEN_API_API_TOKEN and "xxxx" not in GREEN_API_ID_INSTANCE:
+            try:
+                wa_url = f"https://api.green-api.com/waInstance{GREEN_API_ID_INSTANCE}/getWaSettings/{GREEN_API_API_TOKEN}"
+                resp = requests.get(wa_url, timeout=5)
+                if getattr(resp, "status_code", None) == 200:
+                    wa_data = resp.json()
+                    if isinstance(wa_data, dict):
+                        for key in ("phone", "chatId", "wid", "lid"):
+                            val = wa_data.get(key)
+                            if isinstance(val, str):
+                                _register_bot_id(val, _BOT_WA_IDENTITY_CACHE["jids"], _BOT_WA_IDENTITY_CACHE["digits"])
+            except Exception:
+                pass
+
+    jids.update(_BOT_WA_IDENTITY_CACHE["jids"])
+    digits.update(_BOT_WA_IDENTITY_CACHE["digits"])
+    return jids, digits
+
+def extract_mentioned_jids_from_payload(payload):
+    """
+    Menelusuri payload webhook Green API untuk mengekstrak daftar JID yang di-tag/mention
+    (mendukung mentionedJid, mentionedJidList, mentions di fileMessageData, extendedTextMessageData, contextInfo, dll).
+    """
+    mentioned = []
+    if not isinstance(payload, dict):
+        return mentioned
+
+    msg_data = payload.get("messageData")
+    if not isinstance(msg_data, dict):
+        return mentioned
+
+    def _walk(obj):
+        if isinstance(obj, dict):
+            for k, v in obj.items():
+                if k in ("mentionedJid", "mentionedJidList", "mentions"):
+                    if isinstance(v, list):
+                        for item in v:
+                            if isinstance(item, str) and item.strip():
+                                mentioned.append(item.strip().lower())
+                    elif isinstance(v, str) and v.strip():
+                        mentioned.append(v.strip().lower())
+                elif isinstance(v, (dict, list)):
+                    _walk(v)
+        elif isinstance(obj, list):
+            for item in obj:
+                if isinstance(item, (dict, list)):
+                    _walk(item)
+
+    _walk(msg_data)
+    return mentioned
+
+def is_bot_tagged_in_group_message(payload, caption=""):
+    """
+    Mengecek apakah pesan di group chat WhatsApp secara eksplisit men-tag/mention kontak bot.
+    Memeriksa:
+    1. Daftar JID terstruktur (mentionedJid / mentionedJidList / mentions) pada payload Green API.
+    2. Pola tag '@<nomor_bot>' atau '@<lid_bot>' di dalam caption/teks pesan.
+    3. Pola '@<nama_bot>' jika dikonfigurasi via BOT_MENTION_NAMES di .env.
+    """
+    bot_jids, bot_digits = get_bot_whatsapp_identifiers(payload)
+
+    # 1. Cek daftar mention terstruktur (mentionedJid / mentions)
+    mentioned_jids = extract_mentioned_jids_from_payload(payload)
+    for mj in mentioned_jids:
+        mj_clean = mj.strip().lower()
+        mj_digits = re.sub(r'\D', '', mj_clean.split("@")[0])
+        if mj_clean in bot_jids or (mj_digits and mj_digits in bot_digits):
+            return True
+
+    # 2. Cek tag '@<nomor_atau_lid>' di dalam caption/teks pesan (format standar WhatsApp/Green API)
+    text = (caption or "").strip()
+    if text:
+        for tagged_num in re.findall(r'@(\+?\d{7,20})\b', text):
+            clean_num = re.sub(r'\D', '', tagged_num)
+            if clean_num in bot_digits:
+                return True
+
+        # 3. Cek nama mention kustom dari .env (opsional, misal BOT_MENTION_NAMES="Bot Team Website")
+        text_lower = text.lower()
+        for alias in BOT_MENTION_NAMES_ENV:
+            if f"@{alias}" in text_lower:
+                return True
+
+    return False
+
+def strip_bot_mentions(text, payload=None):
+    """Menghapus tag/mention kontak bot (@nomor/@lid/@alias) dari teks/caption agar parsing perintah tetap bersih."""
+    if not text:
+        return ""
+    cleaned = text
+    _, bot_digits = get_bot_whatsapp_identifiers(payload)
+    for d in sorted(bot_digits, key=len, reverse=True):
+        cleaned = re.sub(rf'@\+?{re.escape(d)}\b', '', cleaned)
+    for alias in sorted(BOT_MENTION_NAMES_ENV, key=len, reverse=True):
+        cleaned = re.sub(rf'@{re.escape(alias)}\b', '', cleaned, flags=re.IGNORECASE)
+    return re.sub(r'\s+', ' ', cleaned).strip()
 
 def normalize_watch_model_title(title):
     """
@@ -4168,9 +4329,18 @@ def wa_webhook():
                 print(f"⏭️ Diabaikan: Chat {chat_id} dikecualikan dari fitur identifikasi jam tangan visual.")
                 return jsonify({"status": "ignored", "reason": "Excluded chat/group for watch identification"}), 200
 
+            # Khusus untuk Group Chat WhatsApp (@g.us), user wajib tag/mention kontak bot terlebih dahulu
+            if is_group_chat(chat_id) and not is_bot_tagged_in_group_message(payload, caption):
+                print(
+                    f"⏭️ Diabaikan: Identifikasi di grup {chat_id} memerlukan tag/mention kontak bot terlebih dahulu "
+                    f"(wid={payload.get('instanceData', {}).get('wid', '')}, caption='{caption[:80]}')."
+                )
+                return jsonify({"status": "ignored", "reason": "Bot must be tagged/mentioned for identification in group chat"}), 200
+
             if not image_url and not jpeg_thumbnail_b64:
                 return jsonify({"status": "ignored", "reason": "Empty image URL and thumbnail"}), 200
 
+            clean_ident_caption = strip_bot_mentions(caption, payload)
             caption_log = f" (caption: '{caption}')" if caption else ""
             print(f"📸 Menerima foto jam tangan dengan kata kunci identifikasi{caption_log} dari: {sender_name}. Menjalankan Gemini Vision...")
             gemini_info = identify_watch_with_gemini(
@@ -4189,7 +4359,7 @@ def wa_webhook():
                 return jsonify({"status": "failed", "reason": "Gemini vision failed"}), 200
 
             # Cari produk AKTIF yang cocok di Shopify, dengan konteks caption user jika ada
-            shopify_match = find_active_watch_in_shopify(gemini_info, user_caption=caption)
+            shopify_match = find_active_watch_in_shopify(gemini_info, user_caption=clean_ident_caption)
             clean_gemini_info = {k: v for k, v in gemini_info.items() if not isinstance(v, (bytes, bytearray))}
             if not shopify_match:
                 pesan_err = (
@@ -4368,23 +4538,28 @@ def wa_webhook():
 
         # Jika user mengirim foto dengan caption aksi langsung tanpa mengetik SKU (misal: foto + "sold", foto + "reprice 650jt"):
         if type_msg == "imageMessage" and image_url and not fallback_sku and not has_explicit_sku and not is_chat_excluded_from_identification(chat_id):
+            action_caption_clean = strip_bot_mentions(caption, payload)
             is_action_caption = is_bare_action or bool(
-                caption.lower().strip() in ["sold", "laku", "on hold", "onhold", "hold", "takedown"]
-                or re.match(r'^(REPRICE|HARGA\s+BARU|HARGA_BARU)(?:\s*/\s*|\s+)(.+)$', caption.strip(), re.IGNORECASE | re.DOTALL)
+                action_caption_clean.lower().strip() in ["sold", "laku", "on hold", "onhold", "hold", "takedown"]
+                or re.match(r'^(REPRICE|HARGA\s+BARU|HARGA_BARU)(?:\s*/\s*|\s+)(.+)$', action_caption_clean.strip(), re.IGNORECASE | re.DOTALL)
             )
             if is_action_caption:
-                print(f"📸 Menerima foto dengan caption aksi '{caption}' dari: {sender_name}. Menjalankan identifikasi Gemini Vision...")
-                g_info = identify_watch_with_gemini(
-                    image_url=image_url,
-                    jpeg_thumbnail=jpeg_thumbnail_b64,
-                    chat_id=chat_id,
-                    id_message=id_message
-                )
-                if g_info:
-                    s_match = find_active_watch_in_shopify(g_info, user_caption=caption)
-                    if s_match and s_match.get("sku"):
-                        fallback_sku = s_match["sku"]
-                        print(f"✅ SKU otomatis teridentifikasi dari foto untuk aksi langsung: {fallback_sku}")
+                if is_group_chat(chat_id) and not is_bot_tagged_in_group_message(payload, caption):
+                    print(f"⏭️ Diabaikan: Auto-identifikasi foto aksi '{caption}' di grup {chat_id} memerlukan tag/mention kontak bot terlebih dahulu.")
+                else:
+                    caption = action_caption_clean
+                    print(f"📸 Menerima foto dengan caption aksi '{caption}' dari: {sender_name}. Menjalankan identifikasi Gemini Vision...")
+                    g_info = identify_watch_with_gemini(
+                        image_url=image_url,
+                        jpeg_thumbnail=jpeg_thumbnail_b64,
+                        chat_id=chat_id,
+                        id_message=id_message
+                    )
+                    if g_info:
+                        s_match = find_active_watch_in_shopify(g_info, user_caption=caption)
+                        if s_match and s_match.get("sku"):
+                            fallback_sku = s_match["sku"]
+                            print(f"✅ SKU otomatis teridentifikasi dari foto untuk aksi langsung: {fallback_sku}")
 
         # ======================================================================
         # JALUR A: PERINTAH REPRICE / HARGA BARU
