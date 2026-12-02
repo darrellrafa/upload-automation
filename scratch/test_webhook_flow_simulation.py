@@ -982,5 +982,39 @@ class TestWebhookFlowSimulation(unittest.TestCase):
         self.assertEqual(code, 200)
         mock_gemini.assert_not_called()
 
+    @patch("requests.post")
+    def test_history_foto_studio_only_accepts_configured_group_id(self, mock_post):
+        """Input GS History Foto Studio hanya boleh diproses dari grup yang terdaftar di HISTORY_FOTO_STUDIO_GROUP_ID."""
+        # Verifikasi helper langsung
+        self.assertTrue(flask_app.is_chat_allowed_for_history_foto_studio("120363000000000001@g.us"))
+        self.assertFalse(flask_app.is_chat_allowed_for_history_foto_studio("120363000000000002@g.us"))
+        self.assertFalse(flask_app.is_chat_allowed_for_history_foto_studio("120363000000000003@g.us"))
+        self.assertFalse(flask_app.is_chat_allowed_for_history_foto_studio("120363000000000001@c.us"))
+
+        # Kirim foto dengan caption berslash dari grup lain yang ada di TARGET_GROUP_ID -> HARUS DITOLAK
+        other_group_payload = {
+            "typeWebhook": "incomingMessageReceived",
+            "idMessage": "msg-other-grp-studio-001",
+            "senderData": {
+                "chatId": "120363000000000002@g.us",
+                "senderName": "DUALTIME | KOH RONY"
+            },
+            "messageData": {
+                "typeMessage": "imageMessage",
+                "fileMessageData": {
+                    "downloadUrl": "https://example.com/other_watch.jpg",
+                    "caption": "In Oneluxe from Pak Ferdinan / Bu Maya ( beli sementara )"
+                }
+            }
+        }
+        flask_app.request.get_json = MagicMock(return_value=other_group_payload)
+        with patch.object(flask_app, "TARGET_GROUP_ID", "120363000000000001@g.us, 120363000000000002@g.us"):
+            res, code = wa_webhook()
+
+        self.assertEqual(code, 200)
+        self.assertEqual(res.get("status"), "ignored")
+        self.assertEqual(res.get("reason"), "Chat/group not allowed for History Foto Studio input")
+        mock_post.assert_not_called()
+
 if __name__ == "__main__":
     unittest.main()

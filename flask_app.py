@@ -158,6 +158,11 @@ EXCLUDED_IDENTIFICATION_TARGETS = [
     t.strip().lower() for t in os.getenv("EXCLUDED_IDENTIFICATION_TARGETS", "120363000000000001@g.us, 120363000000000001").split(",") if t.strip()
 ]
 
+# Group/Chat ID yang diizinkan untuk input otomatis ke GS History Foto Studio (Jalur D)
+HISTORY_FOTO_STUDIO_TARGETS = [
+    t.strip().lower() for t in os.getenv("HISTORY_FOTO_STUDIO_GROUP_ID", "120363000000000001@g.us").split(",") if t.strip()
+]
+
 # Identitas kontak Bot WhatsApp (opsional override via .env selain auto-detect dari instanceData.wid & getWaSettings)
 BOT_WHATSAPP_IDENTIFIERS_ENV = [
     x.strip().lower()
@@ -716,6 +721,25 @@ def is_chat_excluded_from_identification(chat_id):
 def is_group_chat(chat_id):
     """Mengecek apakah chatId berasal dari group chat WhatsApp (akhiran @g.us)."""
     return bool(chat_id and str(chat_id).strip().lower().endswith("@g.us"))
+
+def is_chat_allowed_for_history_foto_studio(chat_id):
+    """
+    Mengecek apakah chat_id termasuk dalam daftar group chat yang diizinkan
+    untuk input otomatis ke Google Spreadsheet History Foto Studio (HISTORY_FOTO_STUDIO_GROUP_ID).
+    """
+    if not chat_id or not HISTORY_FOTO_STUDIO_TARGETS:
+        return False
+    clean_id = str(chat_id).strip().lower()
+    base_id = clean_id.split("@")[0]
+    for allowed in HISTORY_FOTO_STUDIO_TARGETS:
+        allowed_clean = allowed.strip().lower()
+        if "@" in allowed_clean:
+            if clean_id == allowed_clean:
+                return True
+        else:
+            if base_id == allowed_clean:
+                return True
+    return False
 
 def _register_bot_id(raw_val, jids_set, digits_set):
     """Mengekstrak JID penuh dan angka nomor/LID dari string identitas WhatsApp bot."""
@@ -5183,6 +5207,12 @@ def wa_webhook():
         # ======================================================================
         # JALUR D: INPUT DRAFT JAM BARU (FOTO STUDIO WA)
         # ======================================================================
+        # Filter ketat berdasarkan .env (HISTORY_FOTO_STUDIO_GROUP_ID):
+        # Hanya group chat terdaftar yang boleh memasukkan data ke GS History Foto Studio
+        if not is_chat_allowed_for_history_foto_studio(chat_id):
+            print(f"⏭️ Diabaikan: Chat {chat_id} tidak termasuk grup yang diizinkan untuk input History Foto Studio ({HISTORY_FOTO_STUDIO_TARGETS}).")
+            return jsonify({"status": "ignored", "reason": "Chat/group not allowed for History Foto Studio input"}), 200
+
         # Filter mutlak: Laporan bot tidak boleh masuk draft Foto Studio
         if is_bot_report_message(caption):
             print(f"⏭️ Diabaikan: Pesan terdeteksi sebagai Laporan/Notifikasi Bot IDWX, tidak dimasukkan ke History Foto Studio.")
