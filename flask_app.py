@@ -200,6 +200,20 @@ HISTORY_FOTO_STUDIO_TARGETS = [
     t.strip().lower() for t in os.getenv("HISTORY_FOTO_STUDIO_GROUP_ID", "").split(",") if t.strip()
 ]
 
+# Rules per Function (dikonfigurasi via .env agar tidak hardcode ID grup di repo):
+# - REPRICE_REPOST_GROUP_ID: grup yang diizinkan menjalankan REPRICE / HARGA BARU / REPOST
+# - SOLD_TAKEDOWN_HOLD_GROUP_ID: grup yang diizinkan menjalankan SOLD / TAKEDOWN / ON HOLD
+# - REPRICE_FEEDBACK_EXTRA_GROUP_ID: grup tambahan yang ikut menerima salinan laporan REPRICE
+REPRICE_REPOST_TARGETS = [
+    t.strip().lower() for t in os.getenv("REPRICE_REPOST_GROUP_ID", "").split(",") if t.strip()
+]
+SOLD_TAKEDOWN_HOLD_TARGETS = [
+    t.strip().lower() for t in os.getenv("SOLD_TAKEDOWN_HOLD_GROUP_ID", "").split(",") if t.strip()
+]
+REPRICE_FEEDBACK_EXTRA_TARGETS = [
+    t.strip() for t in os.getenv("REPRICE_FEEDBACK_EXTRA_GROUP_ID", "").split(",") if t.strip()
+]
+
 # Identitas kontak Bot WhatsApp (opsional override via .env selain auto-detect dari instanceData.wid & getWaSettings)
 BOT_WHATSAPP_IDENTIFIERS_ENV = [
     x.strip().lower()
@@ -759,17 +773,16 @@ def is_group_chat(chat_id):
     """Mengecek apakah chatId berasal dari group chat WhatsApp (akhiran @g.us)."""
     return bool(chat_id and str(chat_id).strip().lower().endswith("@g.us"))
 
-def is_chat_allowed_for_history_foto_studio(chat_id):
-    """
-    Mengecek apakah chat_id termasuk dalam daftar group chat yang diizinkan
-    untuk input otomatis ke Google Spreadsheet History Foto Studio (HISTORY_FOTO_STUDIO_GROUP_ID).
-    """
-    if not chat_id or not HISTORY_FOTO_STUDIO_TARGETS:
+def _is_chat_in_target_list(chat_id, targets):
+    """Helper pencocokan ketat chat_id terhadap daftar grup/chat target."""
+    if not chat_id or not targets:
         return False
     clean_id = str(chat_id).strip().lower()
     base_id = clean_id.split("@")[0]
-    for allowed in HISTORY_FOTO_STUDIO_TARGETS:
-        allowed_clean = allowed.strip().lower()
+    for allowed in targets:
+        allowed_clean = str(allowed).strip().lower()
+        if not allowed_clean:
+            continue
         if "@" in allowed_clean:
             if clean_id == allowed_clean:
                 return True
@@ -777,6 +790,31 @@ def is_chat_allowed_for_history_foto_studio(chat_id):
             if base_id == allowed_clean:
                 return True
     return False
+
+def is_chat_allowed_for_history_foto_studio(chat_id):
+    """
+    Mengecek apakah chat_id termasuk dalam daftar group chat yang diizinkan
+    untuk input otomatis ke Google Spreadsheet History Foto Studio (HISTORY_FOTO_STUDIO_GROUP_ID).
+    """
+    return _is_chat_in_target_list(chat_id, HISTORY_FOTO_STUDIO_TARGETS)
+
+def is_chat_allowed_for_reprice_repost(chat_id):
+    """
+    Mengecek apakah chat_id diizinkan menjalankan perintah REPRICE / HARGA BARU / REPOST.
+    Jika REPRICE_REPOST_GROUP_ID dikonfigurasi di .env, hanya chat/grup tersebut yang diizinkan.
+    """
+    if not REPRICE_REPOST_TARGETS:
+        return True
+    return _is_chat_in_target_list(chat_id, REPRICE_REPOST_TARGETS)
+
+def is_chat_allowed_for_sold_takedown_hold(chat_id):
+    """
+    Mengecek apakah chat_id diizinkan menjalankan perintah SOLD / TAKEDOWN / ON HOLD.
+    Jika SOLD_TAKEDOWN_HOLD_GROUP_ID dikonfigurasi di .env, hanya chat/grup tersebut yang diizinkan.
+    """
+    if not SOLD_TAKEDOWN_HOLD_TARGETS:
+        return True
+    return _is_chat_in_target_list(chat_id, SOLD_TAKEDOWN_HOLD_TARGETS)
 
 def _register_bot_id(raw_val, jids_set, digits_set):
     """Mengekstrak JID penuh dan angka nomor/LID dari string identitas WhatsApp bot."""
@@ -4779,6 +4817,14 @@ def wa_webhook():
         is_bare_action = is_bare_reprice or is_bare_takedown
 
         if is_bare_action and not fallback_sku and not (type_msg == "imageMessage" and image_url):
+            # Hormati aturan pembatasan grup per function agar tidak membalas spam di grup yang tidak berhak
+            if is_bare_reprice and not is_chat_allowed_for_reprice_repost(chat_id):
+                print(f"⏭️ Diabaikan: Perintah REPRICE tidak diizinkan di chat/grup {chat_id}.")
+                return jsonify({"status": "ignored", "reason": "Chat/group not allowed for REPRICE/REPOST"}), 200
+            if is_bare_takedown and not is_chat_allowed_for_sold_takedown_hold(chat_id):
+                print(f"⏭️ Diabaikan: Perintah SOLD/TAKEDOWN/ON HOLD tidak diizinkan di chat/grup {chat_id}.")
+                return jsonify({"status": "ignored", "reason": "Chat/group not allowed for SOLD/TAKEDOWN/ON_HOLD"}), 200
+
             if expired_sess:
                 title_exp = expired_sess.get("title", "produk")
                 sku_exp = expired_sess.get("sku", "")
@@ -4803,11 +4849,16 @@ def wa_webhook():
         # Jika user mengirim foto dengan caption aksi langsung tanpa mengetik SKU (misal: foto + "sold", foto + "reprice 650jt"):
         if type_msg == "imageMessage" and image_url and not fallback_sku and not has_explicit_sku and not is_chat_excluded_from_identification(chat_id):
             action_caption_clean = strip_bot_mentions(caption, payload)
-            is_action_caption = is_bare_action or bool(
-                action_caption_clean.lower().strip() in ["sold", "laku", "on hold", "onhold", "hold", "takedown"]
-                or re.match(r'^(REPRICE|HARGA\s+BARU|HARGA_BARU)(?:\s*/\s*|\s+)(.+)$', action_caption_clean.strip(), re.IGNORECASE | re.DOTALL)
-            )
+            is_photo_takedown_caption = action_caption_clean.lower().strip() in ["sold", "laku", "on hold", "onhold", "hold", "takedown"]
+            is_photo_reprice_caption = bool(re.match(r'^(REPRICE|HARGA\s+BARU|HARGA_BARU)(?:\s*/\s*|\s+)(.+)$', action_caption_clean.strip(), re.IGNORECASE | re.DOTALL))
+            is_action_caption = is_bare_action or is_photo_takedown_caption or is_photo_reprice_caption
             if is_action_caption:
+                if (is_photo_reprice_caption or is_bare_reprice) and not is_chat_allowed_for_reprice_repost(chat_id):
+                    print(f"⏭️ Diabaikan: Foto aksi REPRICE tidak diizinkan di chat/grup {chat_id}.")
+                    return jsonify({"status": "ignored", "reason": "Chat/group not allowed for REPRICE/REPOST"}), 200
+                if (is_photo_takedown_caption or is_bare_takedown) and not is_chat_allowed_for_sold_takedown_hold(chat_id):
+                    print(f"⏭️ Diabaikan: Foto aksi SOLD/TAKEDOWN/ON HOLD tidak diizinkan di chat/grup {chat_id}.")
+                    return jsonify({"status": "ignored", "reason": "Chat/group not allowed for SOLD/TAKEDOWN/ON_HOLD"}), 200
                 if is_group_chat(chat_id) and not is_bot_tagged_in_group_message(payload, caption):
                     print(f"⏭️ Diabaikan: Auto-identifikasi foto aksi '{caption}' di grup {chat_id} memerlukan tag/mention kontak bot terlebih dahulu.")
                 else:
@@ -4830,6 +4881,9 @@ def wa_webhook():
         # ======================================================================
         reprice_cmd = parse_reprice_chat(caption, fallback_sku=fallback_sku)
         if reprice_cmd:
+            if not is_chat_allowed_for_reprice_repost(chat_id):
+                print(f"⏭️ Diabaikan: Perintah REPRICE dari {chat_id} tidak termasuk grup yang diizinkan ({REPRICE_REPOST_TARGETS}).")
+                return jsonify({"status": "ignored", "reason": "Chat/group not allowed for REPRICE/REPOST"}), 200
             pop_identified_session(chat_id)
             sku = reprice_cmd["code"]
             cmd_type = reprice_cmd["command_type"]
@@ -5003,6 +5057,11 @@ def wa_webhook():
                 pesan_konfirmasi += "⏭️ *Spreadsheet:* Dilewati (Bukan tag CONSIGNMENT_PS / CONSIGNMENT_PO / FEATURED)\n"
 
             kirim_balasan_wa(chat_id, pesan_konfirmasi.strip())
+            # Kirim juga salinan feedback REPRICE ke grup feedback tambahan (jika dikonfigurasi di .env)
+            for extra_gid in REPRICE_FEEDBACK_EXTRA_TARGETS:
+                if extra_gid and extra_gid.strip().lower() != chat_id.strip().lower():
+                    print(f"📤 Meneruskan laporan {cmd_type} ke grup feedback tambahan: {extra_gid}")
+                    kirim_balasan_wa(extra_gid, pesan_konfirmasi.strip())
 
             return jsonify({
                 "status": "success",
@@ -5023,6 +5082,9 @@ def wa_webhook():
         # ======================================================================
         takedown_cmd = parse_takedown_chat(caption, fallback_sku=fallback_sku)
         if takedown_cmd:
+            if not is_chat_allowed_for_sold_takedown_hold(chat_id):
+                print(f"⏭️ Diabaikan: Perintah {takedown_cmd.get('command_type')} dari {chat_id} tidak termasuk grup yang diizinkan ({SOLD_TAKEDOWN_HOLD_TARGETS}).")
+                return jsonify({"status": "ignored", "reason": "Chat/group not allowed for SOLD/TAKEDOWN/ON_HOLD"}), 200
             pop_identified_session(chat_id)
             sku = takedown_cmd["code"]
             cmd_type = takedown_cmd["command_type"]
@@ -5263,6 +5325,9 @@ def wa_webhook():
         # ======================================================================
         repost_cmd = parse_repost_chat(caption)
         if repost_cmd:
+            if not is_chat_allowed_for_reprice_repost(chat_id):
+                print(f"⏭️ Diabaikan: Perintah REPOST dari {chat_id} tidak termasuk grup yang diizinkan ({REPRICE_REPOST_TARGETS}).")
+                return jsonify({"status": "ignored", "reason": "Chat/group not allowed for REPRICE/REPOST"}), 200
             sku = repost_cmd["code"]
             print(f"🔁 Menerima Perintah REPOST untuk SKU: '{sku}' dari: {sender_name}")
 
@@ -5373,6 +5438,11 @@ def wa_webhook():
                 pesan_konfirmasi += "⏭️ *Spreadsheet:* Dilewati (Bukan tag CONSIGNMENT_PS / CONSIGNMENT_PO)\n"
 
             kirim_balasan_wa(chat_id, pesan_konfirmasi.strip())
+            # Kirim juga salinan feedback REPRICE ke grup feedback tambahan (jika dikonfigurasi di .env)
+            for extra_gid in REPRICE_FEEDBACK_EXTRA_TARGETS:
+                if extra_gid and extra_gid.strip().lower() != chat_id.strip().lower():
+                    print(f"📤 Meneruskan laporan {cmd_type} ke grup feedback tambahan: {extra_gid}")
+                    kirim_balasan_wa(extra_gid, pesan_konfirmasi.strip())
 
             return jsonify({
                 "status": "success",

@@ -27,6 +27,9 @@ class TestWebhookFlowSimulation(unittest.TestCase):
         flask_app.TARGET_GROUP_ID = "test-group@g.us, 120363000000000001@g.us"
         flask_app.EXCLUDED_IDENTIFICATION_TARGETS = ["120363000000000001@g.us", "120363000000000001"]
         flask_app.HISTORY_FOTO_STUDIO_TARGETS = ["120363000000000001@g.us"]
+        flask_app.REPRICE_REPOST_TARGETS = []
+        flask_app.SOLD_TAKEDOWN_HOLD_TARGETS = []
+        flask_app.REPRICE_FEEDBACK_EXTRA_TARGETS = []
 
     @patch("flask_app.kirim_balasan_wa")
     @patch("flask_app.get_watch_photo_url")
@@ -1178,6 +1181,89 @@ class TestWebhookFlowSimulation(unittest.TestCase):
             self.assertNotIn("?key=", called_url)
             self.assertNotIn("AIzaSyDummyHeaderTestKey", called_url)
             self.assertEqual(called_headers.get("x-goog-api-key"), "AIzaSyDummyHeaderTestKey1234567890")
+
+    @patch("flask_app.kirim_balasan_wa")
+    @patch("flask_app.update_slow_moving_sheet", return_value={"status": "not_found"})
+    @patch("flask_app.update_consignment_sheet", return_value={"status": "not_found"})
+    @patch("flask_app.update_consignment_ps_sheet", return_value={"status": "success", "row": 100})
+    @patch("flask_app.update_blogger_reprice", return_value={"status": "success", "post_title": "TEST WATCH"})
+    @patch("flask_app.find_blogger_post_by_code", return_value={"id": "p1", "title": "TEST WATCH", "labels": ["CONSIGNMENT_PS"]})
+    @patch("flask_app.get_blogger_service", return_value=MagicMock())
+    @patch("flask_app.update_shopify_reprice", return_value={"status": "success", "product_title": "TEST WATCH", "matched_sku": "SKU-999"})
+    @patch("flask_app.update_shopify_takedown")
+    @patch("flask_app.update_blogger_repost")
+    def test_function_group_rules_and_reprice_extra_feedback(
+        self, mock_blog_repost, mock_shop_td, mock_shop_rp, mock_blog_svc,
+        mock_find_blog, mock_upd_blog_rp, mock_ps_rp, mock_cs_rp, mock_sm_rp, mock_kirim_wa
+    ):
+        """Memverifikasi pembatasan grup per function (REPRICE/REPOST vs SOLD/TAKEDOWN/ON HOLD) + feedback tambahan REPRICE."""
+        reprice_group = "120363000000000002@g.us"
+        sold_group = "120363000000000003@g.us"
+        feedback_group = "120363000000000004@g.us"
+
+        flask_app.TARGET_GROUP_ID = f"{reprice_group}, {sold_group}"
+        flask_app.REPRICE_REPOST_TARGETS = [reprice_group]
+        flask_app.SOLD_TAKEDOWN_HOLD_TARGETS = [sold_group]
+        flask_app.REPRICE_FEEDBACK_EXTRA_TARGETS = [feedback_group]
+
+        # 1. REPRICE dari grup SOLD -> HARUS DITOLAK
+        flask_app.request.get_json = MagicMock(return_value={
+            "typeWebhook": "incomingMessageReceived",
+            "idMessage": "msg-rule-001",
+            "senderData": {"chatId": sold_group, "senderName": "Staff"},
+            "messageData": {"typeMessage": "textMessage", "textMessageData": {"textMessage": "reprice SKU-999 80jt"}}
+        })
+        res1, code1 = wa_webhook()
+        self.assertEqual(code1, 200)
+        self.assertEqual(res1.get("status"), "ignored")
+        self.assertEqual(res1.get("reason"), "Chat/group not allowed for REPRICE/REPOST")
+        mock_shop_rp.assert_not_called()
+        mock_kirim_wa.assert_not_called()
+
+        # 2. REPOST dari grup SOLD -> HARUS DITOLAK
+        flask_app.request.get_json = MagicMock(return_value={
+            "typeWebhook": "incomingMessageReceived",
+            "idMessage": "msg-rule-002",
+            "senderData": {"chatId": sold_group, "senderName": "Staff"},
+            "messageData": {"typeMessage": "textMessage", "textMessageData": {"textMessage": "repost SKU-999"}}
+        })
+        res2, code2 = wa_webhook()
+        self.assertEqual(code2, 200)
+        self.assertEqual(res2.get("status"), "ignored")
+        self.assertEqual(res2.get("reason"), "Chat/group not allowed for REPRICE/REPOST")
+        mock_blog_repost.assert_not_called()
+
+        # 3. SOLD / TAKEDOWN / ON HOLD dari grup REPRICE -> HARUS DITOLAK
+        for idx, cmd_txt in enumerate(["sold SKU-999", "takedown SKU-999", "on hold SKU-999"], 3):
+            flask_app.request.get_json = MagicMock(return_value={
+                "typeWebhook": "incomingMessageReceived",
+                "idMessage": f"msg-rule-00{idx}",
+                "senderData": {"chatId": reprice_group, "senderName": "Staff"},
+                "messageData": {"typeMessage": "textMessage", "textMessageData": {"textMessage": cmd_txt}}
+            })
+            res_td, code_td = wa_webhook()
+            self.assertEqual(code_td, 200)
+            self.assertEqual(res_td.get("status"), "ignored")
+            self.assertEqual(res_td.get("reason"), "Chat/group not allowed for SOLD/TAKEDOWN/ON_HOLD")
+        mock_shop_td.assert_not_called()
+        mock_kirim_wa.assert_not_called()
+
+        # 4. REPRICE dari grup REPRICE -> SUKSES & feedback terkirim ke reprice_group DAN feedback_group!
+        flask_app.request.get_json = MagicMock(return_value={
+            "typeWebhook": "incomingMessageReceived",
+            "idMessage": "msg-rule-006",
+            "senderData": {"chatId": reprice_group, "senderName": "Dylan Baru"},
+            "messageData": {"typeMessage": "textMessage", "textMessageData": {"textMessage": "reprice SKU-999 80jt"}}
+        })
+        res_ok, code_ok = wa_webhook()
+        self.assertEqual(code_ok, 200)
+        self.assertEqual(res_ok.get("status"), "success")
+        mock_shop_rp.assert_called_once()
+
+        # Pastikan kirim_balasan_wa dipanggil untuk grup asal DAN grup feedback tambahan
+        sent_targets = [call[0][0] for call in mock_kirim_wa.call_args_list]
+        self.assertEqual(sent_targets, [reprice_group, feedback_group])
+        self.assertEqual(mock_kirim_wa.call_args_list[0][0][1], mock_kirim_wa.call_args_list[1][0][1])
 
 if __name__ == "__main__":
     unittest.main()
