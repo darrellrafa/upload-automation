@@ -22,6 +22,8 @@ from flask_app import wa_webhook, ACTIVE_IDENTIFIED_WATCHES
 class TestWebhookFlowSimulation(unittest.TestCase):
     def setUp(self):
         ACTIVE_IDENTIFIED_WATCHES.clear()
+        flask_app.GREEN_API_WEBHOOK_TOKEN = "test_webhook_secret_token_32chars"
+        flask_app.request.headers = {"Authorization": "Bearer test_webhook_secret_token_32chars"}
         flask_app.TARGET_GROUP_ID = "test-group@g.us, 120363000000000001@g.us"
         flask_app.EXCLUDED_IDENTIFICATION_TARGETS = ["120363000000000001@g.us", "120363000000000001"]
         flask_app.HISTORY_FOTO_STUDIO_TARGETS = ["120363000000000001@g.us"]
@@ -1017,6 +1019,50 @@ class TestWebhookFlowSimulation(unittest.TestCase):
         self.assertEqual(res.get("status"), "ignored")
         self.assertEqual(res.get("reason"), "Chat/group not allowed for History Foto Studio input")
         mock_post.assert_not_called()
+
+    def test_webhook_authorization_token_and_fail_closed_whitelist(self):
+        """CRIT-01: Memverifikasi autentikasi header Authorization Green API & fail-closed TARGET_GROUP_ID."""
+        # 1. Helper validation
+        self.assertTrue(flask_app.is_valid_green_api_webhook_auth("Bearer test_webhook_secret_token_32chars"))
+        self.assertTrue(flask_app.is_valid_green_api_webhook_auth("bearer test_webhook_secret_token_32chars"))
+        self.assertTrue(flask_app.is_valid_green_api_webhook_auth("test_webhook_secret_token_32chars"))
+        self.assertFalse(flask_app.is_valid_green_api_webhook_auth("Basic test_webhook_secret_token_32chars"))
+        self.assertFalse(flask_app.is_valid_green_api_webhook_auth("Bearer wrong_token"))
+        self.assertFalse(flask_app.is_valid_green_api_webhook_auth(""))
+
+        sample_payload = {
+            "typeWebhook": "incomingMessageReceived",
+            "idMessage": "msg-auth-check-001",
+            "senderData": {"chatId": "test-group@g.us", "senderName": "Dylan Baru"},
+            "messageData": {"typeMessage": "textMessage", "textMessageData": {"textMessage": "sold 123"}}
+        }
+        flask_app.request.get_json = MagicMock(return_value=sample_payload)
+
+        # 2. Request tanpa Authorization header -> HTTP 401
+        flask_app.request.headers = {}
+        res, code = wa_webhook()
+        self.assertEqual(code, 401)
+        self.assertEqual(res.get("status"), "unauthorized")
+
+        # 3. Request dengan token salah -> HTTP 401
+        flask_app.request.headers = {"Authorization": "Bearer invalid_secret"}
+        res2, code2 = wa_webhook()
+        self.assertEqual(code2, 401)
+        self.assertEqual(res2.get("status"), "unauthorized")
+
+        # 4. GREEN_API_WEBHOOK_TOKEN kosong di env -> fail-closed HTTP 401
+        flask_app.request.headers = {"Authorization": "Bearer test_webhook_secret_token_32chars"}
+        with patch.object(flask_app, "GREEN_API_WEBHOOK_TOKEN", ""):
+            res3, code3 = wa_webhook()
+            self.assertEqual(code3, 401)
+            self.assertEqual(res3.get("status"), "unauthorized")
+
+        # 5. TARGET_GROUP_ID kosong -> fail-closed (ignored, tidak lolos semua chat)
+        with patch.object(flask_app, "TARGET_GROUP_ID", ""):
+            res4, code4 = wa_webhook()
+            self.assertEqual(code4, 200)
+            self.assertEqual(res4.get("status"), "ignored")
+            self.assertEqual(res4.get("reason"), "Not target group/chat")
 
 if __name__ == "__main__":
     unittest.main()

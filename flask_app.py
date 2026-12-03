@@ -4,6 +4,7 @@ import json
 import time
 import threading
 import base64
+import hmac
 import html
 from html.parser import HTMLParser
 from collections import OrderedDict
@@ -151,6 +152,7 @@ APPS_SCRIPT_SLOW_MOVING_URL = os.getenv("WEBHOOK_SLOW_MOVING_FEATURED", os.geten
 # Green-API (WhatsApp Bot)
 GREEN_API_ID_INSTANCE = os.getenv("GREEN_API_ID_INSTANCE", "")
 GREEN_API_API_TOKEN = os.getenv("GREEN_API_API_TOKEN", "")
+GREEN_API_WEBHOOK_TOKEN = os.getenv("GREEN_API_WEBHOOK_TOKEN", "").strip()
 TARGET_GROUP_ID = os.getenv("TARGET_GROUP_ID", "")
 
 # Group/Chat ID yang dikecualikan dari fitur Identifikasi Jam Tangan Otomatis (Gemini Vision)
@@ -4270,12 +4272,43 @@ def update_slow_moving_status_sheet(sku, status_text, canonical_sku=None):
 def home():
     return "✅ WhatsApp Webhook & Reprice Bot IDWX is RUNNING!", 200
 
+def is_valid_green_api_webhook_auth(auth_header):
+    """
+    Memvalidasi header HTTP Authorization dari Green API webhook menggunakan constant-time comparison.
+    Mendukung format 'Bearer <token>' (default Green API) maupun '<token>' langsung.
+    Fail-closed: menolak request jika GREEN_API_WEBHOOK_TOKEN kosong atau header tidak cocok.
+    """
+    expected = (GREEN_API_WEBHOOK_TOKEN or "").strip()
+    if not expected:
+        return False
+    provided = (auth_header or "").strip()
+    if not provided:
+        return False
+
+    expected_bare = re.sub(r'^bearer\s+', '', expected, flags=re.IGNORECASE).strip()
+    provided_bare = re.sub(r'^bearer\s+', '', provided, flags=re.IGNORECASE).strip()
+
+    if hmac.compare_digest(provided, expected):
+        return True
+    if re.match(r'^bearer\s+\S+$', provided, flags=re.IGNORECASE) and hmac.compare_digest(provided_bare, expected_bare):
+        return True
+    if re.match(r'^bearer\s+\S+$', expected, flags=re.IGNORECASE) and hmac.compare_digest(provided, expected_bare):
+        return True
+    return False
+
 @app.route('/wa-webhook', methods=['POST'])
 def wa_webhook():
     chat_id = ""
     sender_name = "Staff"
     caption = ""
     try:
+        # 0. Validasi Autentikasi Webhook Green API (Header Authorization / webhookUrlToken)
+        req_headers = getattr(request, "headers", None)
+        auth_header = req_headers.get("Authorization", "") if hasattr(req_headers, "get") else ""
+        if not is_valid_green_api_webhook_auth(auth_header):
+            print("🚫 Ditolak: Request ke /wa-webhook gagal validasi Authorization token Green API.")
+            return jsonify({"status": "unauthorized", "reason": "Invalid or missing webhook authorization token"}), 401
+
         payload = request.get_json(force=True) or {}
 
         # 1. Filter Instan: Hanya proses event pesan masuk (incomingMessageReceived)
@@ -4300,7 +4333,7 @@ def wa_webhook():
 
         print(f"📡 Event Chat ID: {chat_id} dari: {sender_name}")
         allowed_targets = [g.strip().lower() for g in TARGET_GROUP_ID.split(",") if g.strip()]
-        if allowed_targets and chat_id.strip().lower() not in allowed_targets:
+        if not allowed_targets or chat_id.strip().lower() not in allowed_targets:
             print(f"⏭️ Diabaikan: Chat berasal dari {chat_id}, bukan target terdaftar ({allowed_targets}).")
             return jsonify({"status": "ignored", "reason": "Not target group/chat"}), 200
 
