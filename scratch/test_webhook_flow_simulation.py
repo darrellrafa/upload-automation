@@ -23,6 +23,8 @@ class TestWebhookFlowSimulation(unittest.TestCase):
     def setUp(self):
         ACTIVE_IDENTIFIED_WATCHES.clear()
         flask_app.TARGET_GROUP_ID = "test-group@g.us, 120363000000000001@g.us"
+        flask_app.EXCLUDED_IDENTIFICATION_TARGETS = ["120363000000000001@g.us", "120363000000000001"]
+        flask_app.HISTORY_FOTO_STUDIO_TARGETS = ["120363000000000001@g.us"]
 
     @patch("flask_app.kirim_balasan_wa")
     @patch("flask_app.get_watch_photo_url")

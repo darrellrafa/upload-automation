@@ -155,12 +155,12 @@ TARGET_GROUP_ID = os.getenv("TARGET_GROUP_ID", "")
 
 # Group/Chat ID yang dikecualikan dari fitur Identifikasi Jam Tangan Otomatis (Gemini Vision)
 EXCLUDED_IDENTIFICATION_TARGETS = [
-    t.strip().lower() for t in os.getenv("EXCLUDED_IDENTIFICATION_TARGETS", "120363000000000001@g.us, 120363000000000001").split(",") if t.strip()
+    t.strip().lower() for t in os.getenv("EXCLUDED_IDENTIFICATION_TARGETS", "").split(",") if t.strip()
 ]
 
 # Group/Chat ID yang diizinkan untuk input otomatis ke GS History Foto Studio (Jalur D)
 HISTORY_FOTO_STUDIO_TARGETS = [
-    t.strip().lower() for t in os.getenv("HISTORY_FOTO_STUDIO_GROUP_ID", "120363000000000001@g.us").split(",") if t.strip()
+    t.strip().lower() for t in os.getenv("HISTORY_FOTO_STUDIO_GROUP_ID", "").split(",") if t.strip()
 ]
 
 # Identitas kontak Bot WhatsApp (opsional override via .env selain auto-detect dari instanceData.wid & getWaSettings)
@@ -705,7 +705,7 @@ def extract_sku_from_quoted_message(quoted_msg):
 def is_chat_excluded_from_identification(chat_id):
     """
     Mengecek apakah chat_id berasal dari group/user yang dikecualikan dari fitur identifikasi jam tangan visual.
-    Contoh: Group Foto Studio (120363000000000001@g.us) yang sering kirim foto jam baru.
+    Contoh: Group Foto Studio (dikonfigurasi lewat EXCLUDED_IDENTIFICATION_TARGETS di .env) yang sering kirim foto jam baru.
     """
     if not chat_id:
         return False
