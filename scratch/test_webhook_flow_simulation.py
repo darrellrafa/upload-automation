@@ -1116,6 +1116,7 @@ class TestWebhookFlowSimulation(unittest.TestCase):
 
         # URL CDN media terpercaya harus diterima (mock DNS ke IP publik agar konsisten di offline sandbox)
         safe_urls = [
+            "https://do-media-7107.fra1.digitaloceanspaces.com/710700000000/watch.jpg",
             "https://sw-media.storage.greenapi.net/9901742665/watch.jpg",
             "https://sw-media.storage.yandexcloud.net/bucket/watch.jpg",
             "https://cdn.shopify.com/s/files/1/watch.jpg",

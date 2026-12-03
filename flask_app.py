@@ -166,7 +166,12 @@ _DEFAULT_MEDIA_HOST_SUFFIXES = (
     "greenapi.com",
     "greenapi.net",
     "green-api.org",
+    "digitaloceanspaces.com",
+    "amazonaws.com",
     "storage.yandexcloud.net",
+    "wasabisys.com",
+    "backblazeb2.com",
+    "cloudflarestorage.com",
     "whatsapp.net",
     "whatsapp.com",
     "googleusercontent.com",
@@ -1366,18 +1371,25 @@ def identify_watch_with_gemini(image_url=None, image_bytes=None, jpeg_thumbnail=
 
         # 2. Fallback: Request link unduh segar via Green API downloadFile API jika tersedia
         if not image_bytes and GREEN_API_ID_INSTANCE and GREEN_API_API_TOKEN and chat_id and id_message:
-            try:
-                dl_api_url = f"https://api.green-api.com/waInstance{GREEN_API_ID_INSTANCE}/downloadFile/{GREEN_API_API_TOKEN}"
-                dl_res = requests.post(dl_api_url, json={"chatId": chat_id, "idMessage": id_message}, timeout=15)
-                if dl_res.status_code == 200:
-                    fresh_url = dl_res.json().get("downloadUrl")
-                    if fresh_url:
-                        fresh_bytes = safe_download_bytes(fresh_url, headers=headers, timeout=20)
-                        if fresh_bytes and len(fresh_bytes) > 100:
-                            image_bytes = fresh_bytes
-                            print("📥 Berhasil mengunduh gambar via Green API downloadFile endpoint.")
-            except Exception as api_dl_err:
-                print(f"⚠️ Fallback Green API downloadFile gagal: {sanitize_error_message(api_dl_err)}")
+            inst_prefix = str(GREEN_API_ID_INSTANCE).strip()[:4]
+            green_hosts = []
+            if inst_prefix.isdigit():
+                green_hosts.append(f"https://{inst_prefix}.api.greenapi.com")
+            green_hosts.append("https://api.green-api.com")
+            for g_host in green_hosts:
+                try:
+                    dl_api_url = f"{g_host}/waInstance{GREEN_API_ID_INSTANCE}/downloadFile/{GREEN_API_API_TOKEN}"
+                    dl_res = requests.post(dl_api_url, json={"chatId": chat_id, "idMessage": id_message}, timeout=15)
+                    if dl_res.status_code == 200:
+                        fresh_url = dl_res.json().get("downloadUrl")
+                        if fresh_url:
+                            fresh_bytes = safe_download_bytes(fresh_url, headers=headers, timeout=20)
+                            if fresh_bytes and len(fresh_bytes) > 100:
+                                image_bytes = fresh_bytes
+                                print("📥 Berhasil mengunduh gambar via Green API downloadFile endpoint.")
+                                break
+                except Exception as api_dl_err:
+                    print(f"⚠️ Fallback Green API downloadFile ({g_host}) gagal: {sanitize_error_message(api_dl_err)}")
 
         # 3. Fallback: Gunakan jpegThumbnail dari payload jika download link gagal
         if not image_bytes and jpeg_thumbnail:
@@ -1405,19 +1417,22 @@ def identify_watch_with_gemini(image_url=None, image_bytes=None, jpeg_thumbnail=
             f"{WATCH_SILHOUETTES_AND_SHAPES_KNOWLEDGE}\n\n"
             f"{DIAL_SHAPES_AND_PATTERNS_KNOWLEDGE}\n\n"
             f"{IWC_PILOT_MODELS_KNOWLEDGE}\n\n"
+            "CRITICAL ACCURACY RULES:\n"
+            "- NEVER default to or guess any specific brand/model from the examples below (such as IWC Pilot or Rolex) unless the watch in the image genuinely matches it visually or via readable text.\n"
+            "- If the image is a catalog card/screenshot with readable text (brand, title, reference, year, price), ALWAYS prioritize and transcribe that visible text accurately above everything else.\n\n"
             "Identify:\n"
-            "1. brand: Brand name (e.g. Rolex, Panerai, IWC, Hublot, Patek Philippe, Audemars Piguet, Omega, Tudor, Cartier, Franck Muller, Richard Mille, etc.)\n"
-            "2. model: Model / Series / Collection (e.g. Big Pilot 43mm, Big Pilot Perpetual Calendar Top Gun Lake Tahoe, Pilot Chronograph Spitfire Bronze, Pilot Mark XX Mercedes-AMG Petronas F1 Team, Radiomir Composite 8 Giorni 47mm, Datejust 41, Big Bang Unico 42mm, Santos de Cartier, Royal Oak 41mm, Air King, Yacht-Master II 44mm, Historiques American 1921, Submariner Date, etc.)\n"
+            "1. brand: Brand name (e.g. Rolex, Patek Philippe, Audemars Piguet, Cartier, Panerai, Omega, Tudor, Hublot, IWC, Franck Muller, Richard Mille, etc.)\n"
+            "2. model: Model / Series / Collection (e.g. Day-Date 36mm 1803, Datejust 41, Submariner Date, Royal Oak 41mm, Nautilus, Santos de Cartier, Radiomir Composite 8 Giorni, Big Bang Unico 42mm, Pilot Mark XX, Air King, Yacht-Master II 44mm, Historiques American 1921, etc.)\n"
             "3. case_shape: Dominant case silhouette ('Round', 'Square', 'Rectangular', 'Octagonal', 'Tonneau', 'Cushion', 'Asymmetrical')\n"
             "4. dial_shape: Geometric shape of the dial itself ('Round', 'Square', 'Rectangular', 'Tonneau', 'Oval', 'Asymmetrical')\n"
-            "5. dial_layout: Specific dial texture, pattern, or layout ('Tapisserie / Waffle', 'Horizontal Ribbed', 'Wave Pattern', 'Teak Deck', 'Sandwich with Small Seconds at 9', 'Clean Two-Hand Base Logo', 'Wimbledon Roman Markers', 'Aeronautical 3-6-9 + Minutes', 'Skeleton / Openworked', 'Tri-Compax 3-6-9 Subdials', 'Vertical 12-6 Subdials', '12-6-9 Pilot Chronograph Day-Date', '4-Subdial Perpetual Calendar Double Moonphase', 'Big Pilot 7-Days Power Reserve at 3 + Date at 6', 'Clean Pilot 3-Hand + Date at 3', 'Big Pilot 43 Time-Only No Date', 'Double Chronograph Rattrapante', 'Eagle Iris Texture', 'Sunburst', 'Lacquer / Enamel', 'Meteorite', etc.)\n"
-            "6. year: Release / catalog year as a 4-digit string if visible in text or recognized (e.g. '2022', '2018', '2025', '2026', or empty string if uncertain)\n"
-            "7. dial_color: Dial color / key dial & case colorway features (e.g. 'Wimbledon', 'Slate Grey', 'Black', 'Blue', 'Racing Green', 'Olive Green', 'Tobacco Brown', 'Black with Petronas Teal Numerals', 'White Ceramic Lake Tahoe', 'Woodland Green Ceramic', 'Mojave Desert Sand Ceramic', 'Skeleton', 'Silver', 'Salmon', etc.)\n"
-            "8. reference: Reference or case number if visible or recognized (e.g. 'IW329306', 'IW503008', 'IW387902', 'IW328210', 'IW389101', 'PAM 339', '126333', '116681', '126900', '441.NM.1170.RX', 'WSSA0029', or empty string if uncertain)\n"
-            "9. extracted_price: Numeric price in Rupiah (integer) if visible in image (e.g. 249000000, 258000000, 135000000, 359000000, or null if no price text)\n"
+            "5. dial_layout: Specific dial texture, pattern, or layout ('Full Day Arc at 12 + Date Cyclops at 3', 'Tapisserie / Waffle', 'Horizontal Ribbed', 'Wave Pattern', 'Teak Deck', 'Sandwich with Small Seconds at 9', 'Wimbledon Roman Markers', 'Aeronautical 3-6-9 + Minutes', 'Skeleton / Openworked', 'Tri-Compax 3-6-9 Subdials', '12-6-9 Pilot Chronograph Day-Date', 'Clean Pilot 3-Hand + Date at 3', 'Sunburst', 'Lacquer / Enamel', 'Meteorite', etc.)\n"
+            "6. year: Release / catalog year as a 4-digit string if visible in text or recognized (e.g. '1966', '2022', '2018', '2025', '2026', or empty string if uncertain)\n"
+            "7. dial_color: Dial color / key dial & case colorway features (e.g. 'Silver Patina', 'Wimbledon', 'Slate Grey', 'Black', 'Blue', 'Green', 'Brown', 'Skeleton', 'Salmon', etc.)\n"
+            "8. reference: Reference or case number if visible or recognized (e.g. '1803', '126333', '116681', 'PAM 339', 'IW328203', '441.NM.1170.RX', 'WSSA0029', or empty string if uncertain)\n"
+            "9. extracted_price: Numeric price in Rupiah (integer) if visible in image (e.g. 170000000, 249000000, 258000000, 135000000, or null if no price text)\n"
             "10. location_badge: Location / tag badge if visible on card (e.g. 'Ready In Bali', 'Consignment', or empty string)\n"
-            "11. full_title_text: Full product title text as written on the card/screenshot if visible (e.g. 'DATEJUST 41MM TWOTONE YELLOWGOLD WIMBLEDON DIAL (2022)', 'BIG BANG UNICO 42MM TITANIUM CERAMIC (2026)', 'YACHT-MASTER II 44MM TWOTONE ROSEGOLD (2018)', 'AIR KING (2025)')\n"
-            "12. search_query: Search keywords optimized for searching Shopify inventory (e.g. 'IWC Big Pilot 43mm Green Dial IW329306', 'IWC Pilot Mark XX Petronas Titanium IW328210', 'Panerai Radiomir Composite 8 Giorni PAM 339', 'Datejust 41 Wimbledon', 'Big Bang Unico 42mm Titanium Ceramic', 'Air King', 'Santos Medium')\n"
+            "11. full_title_text: Full product title text as written on the card/screenshot if visible (e.g. 'DAY-DATE 36MM 1803 YELLOWGOLD SILVER PATINA DIAL (CIRCA 1966)', 'DATEJUST 41MM TWOTONE YELLOWGOLD WIMBLEDON DIAL (2022)', 'BIG BANG UNICO 42MM TITANIUM CERAMIC (2026)', 'AIR KING (2025)')\n"
+            "12. search_query: Search keywords optimized for searching Shopify inventory (e.g. 'Rolex Day-Date 36mm 1803 Silver Patina', 'Datejust 41 Wimbledon', 'Panerai Radiomir PAM 339', 'Big Bang Unico 42mm Titanium Ceramic', 'IWC Pilot Mark XX Blue', 'Santos Medium')\n"
             "13. photo_type: Determine whether this image is 'photo_owner' or 'photo_studio':\n"
             "   - 'photo_owner': Casual photo taken by owner (e.g. on pillow/cushion, bed, sofa, car interior, desk, or wrist).\n"
             "   - 'photo_studio': Professional photo with plain lightbox/studio background or on a watch stand.\n\n"
@@ -1688,6 +1703,7 @@ def find_active_watch_in_shopify(gemini_info, user_caption=""):
                   node {{
                     id
                     title
+                    vendor
                     tags
                     descriptionHtml
                     status
@@ -1757,9 +1773,15 @@ def find_active_watch_in_shopify(gemini_info, user_caption=""):
                             if cand_years and any(cy != year for cy in cand_years):
                                 score -= 35000
 
-                    # 3. Matching Brand Words & Model Words
+                    # 3. Matching Brand Words & Model Words (+ Penalti Konflik Merek)
+                    cand_vendor_title = f"{p_node.get('vendor', '')} {title_upper}".strip()
+                    if brand:
+                        has_conflict, _, _ = is_brand_conflict(f"{brand} {model}", cand_vendor_title)
+                        if has_conflict:
+                            score -= 45000  # Penalti tegas jika merek kandidat bertentangan (misal Rolex vs IWC)
+
                     for bw in brand_words:
-                        if bw.upper() in title_upper:
+                        if bw.upper() in cand_vendor_title.upper():
                             score += 2000
 
                     for mw in model_words:
