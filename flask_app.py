@@ -6,6 +6,9 @@ import threading
 import base64
 import hmac
 import html
+import ipaddress
+import socket
+from urllib.parse import urlparse, urljoin
 from html.parser import HTMLParser
 from collections import OrderedDict
 import requests
@@ -153,7 +156,34 @@ APPS_SCRIPT_SLOW_MOVING_URL = os.getenv("WEBHOOK_SLOW_MOVING_FEATURED", os.geten
 GREEN_API_ID_INSTANCE = os.getenv("GREEN_API_ID_INSTANCE", "")
 GREEN_API_API_TOKEN = os.getenv("GREEN_API_API_TOKEN", "")
 GREEN_API_WEBHOOK_TOKEN = os.getenv("GREEN_API_WEBHOOK_TOKEN", "").strip()
+DOWNLOAD_API_TOKEN = os.getenv("DOWNLOAD_API_TOKEN", "").strip()
 TARGET_GROUP_ID = os.getenv("TARGET_GROUP_ID", "")
+
+# Batas ukuran maksimum unduhan gambar & domain media terpercaya (Proteksi SSRF / OOM)
+MAX_IMAGE_DOWNLOAD_BYTES = int(os.getenv("MAX_IMAGE_DOWNLOAD_BYTES", str(15 * 1024 * 1024)))
+_DEFAULT_MEDIA_HOST_SUFFIXES = (
+    "green-api.com",
+    "greenapi.com",
+    "greenapi.net",
+    "green-api.org",
+    "storage.yandexcloud.net",
+    "whatsapp.net",
+    "whatsapp.com",
+    "googleusercontent.com",
+    "blogspot.com",
+    "blogger.com",
+    "storage.googleapis.com",
+    "cdn.shopify.com",
+    "shopify.com",
+    "idwx.co",
+    "dualtime.id",
+)
+_EXTRA_MEDIA_HOSTS = tuple(
+    h.strip().lower().lstrip(".")
+    for h in os.getenv("EXTRA_ALLOWED_MEDIA_HOSTS", "").split(",")
+    if h.strip()
+)
+ALLOWED_MEDIA_HOST_SUFFIXES = _DEFAULT_MEDIA_HOST_SUFFIXES + _EXTRA_MEDIA_HOSTS
 
 # Group/Chat ID yang dikecualikan dari fitur Identifikasi Jam Tangan Otomatis (Gemini Vision)
 EXCLUDED_IDENTIFICATION_TARGETS = [
@@ -1163,6 +1193,148 @@ IWC_PILOT_MODELS_KNOWLEDGE = (
     "   • Colors: Matte BLACK dial with white/red city & day-night indicators."
 )
 
+def sanitize_error_message(err):
+    """Meredaksi API key, token webhook, dan URL sensitif dari pesan error/log (MED-03)."""
+    text = str(err or "")
+    if not text:
+        return ""
+    text = re.sub(r'([?&](?:key|access_token|token)=)[^&\s"\']+', r'\1[REDACTED]', text, flags=re.IGNORECASE)
+    text = re.sub(r'(/waInstance\d+/[^/\s]+/)[^/\s"\'?]+', r'\1[REDACTED]', text, flags=re.IGNORECASE)
+    text = re.sub(r'AKfycb[A-Za-z0-9_-]+', '[REDACTED_SCRIPT_ID]', text)
+    text = re.sub(r'(Bearer\s+)[A-Za-z0-9._\-+/=]+', r'\1[REDACTED]', text, flags=re.IGNORECASE)
+    text = re.sub(r'AIza[0-9A-Za-z_-]{20,}', '[REDACTED_API_KEY]', text)
+    text = re.sub(r'GOCSPX-[0-9A-Za-z_-]{10,}', '[REDACTED_SECRET]', text)
+    text = re.sub(r'shp(?:at|ss|ca|pa)_[0-9a-zA-Z]{16,}', '[REDACTED_SHOPIFY_TOKEN]', text)
+    return text
+
+def is_safe_media_url(url):
+    """
+    Validasi keamanan URL media sebelum diunduh server (Proteksi SSRF / HIGH-02):
+    - Hanya mengizinkan skema https/http tanpa kredensial embedded.
+    - Menolak IP literal, localhost, domain lokal (.local/.internal), dan alamat IP privat/loopback/metadata.
+    - Hostname wajib cocok dengan daftar domain media terpercaya (ALLOWED_MEDIA_HOST_SUFFIXES).
+    """
+    if not url or not isinstance(url, str):
+        return False
+    try:
+        parsed = urlparse(url.strip())
+    except Exception:
+        return False
+
+    if parsed.scheme not in ("https", "http"):
+        return False
+    if parsed.username or parsed.password:
+        return False
+
+    hostname = (parsed.hostname or "").strip().lower().rstrip(".")
+    if not hostname or hostname == "localhost" or hostname.endswith((".local", ".internal", ".localhost")):
+        return False
+
+    # Tolak alamat IP literal secara langsung (127.0.0.1, 169.254.169.254, 10.x, ::1, dll.)
+    try:
+        ipaddress.ip_address(hostname)
+        return False
+    except ValueError:
+        pass
+
+    # Wajib cocok dengan domain allowlist terpercaya
+    if not any(hostname == suffix or hostname.endswith("." + suffix) for suffix in ALLOWED_MEDIA_HOST_SUFFIXES):
+        return False
+
+    # Validasi hasil DNS agar tidak mengarah ke IP privat / loopback / link-local / metadata
+    try:
+        addr_info = socket.getaddrinfo(hostname, None)
+        for item in addr_info:
+            ip_str = item[4][0]
+            ip_obj = ipaddress.ip_address(ip_str)
+            if (
+                ip_obj.is_private
+                or ip_obj.is_loopback
+                or ip_obj.is_link_local
+                or ip_obj.is_multicast
+                or ip_obj.is_reserved
+                or ip_obj.is_unspecified
+            ):
+                return False
+    except socket.gaierror:
+        # Di lingkungan offline/unit test dengan mock requests, domain allowlist tetap lolos
+        pass
+    except Exception:
+        return False
+
+    return True
+
+def safe_download_bytes(url, headers=None, timeout=20, max_bytes=None, max_redirects=3):
+    """
+    Mengunduh konten biner gambar secara aman (HIGH-02):
+    - Validasi SSRF pada URL awal dan setiap hop redirect.
+    - Membatasi ukuran maksimum unduhan (default MAX_IMAGE_DOWNLOAD_BYTES = 15 MB) agar mencegah OOM.
+    """
+    limit = max_bytes if (isinstance(max_bytes, int) and max_bytes > 0) else MAX_IMAGE_DOWNLOAD_BYTES
+    current_url = (url or "").strip()
+
+    for _ in range(max_redirects + 1):
+        if not is_safe_media_url(current_url):
+            print(f"🚫 SSRF Guard: URL media ditolak karena tidak termasuk domain/IP aman ({current_url[:80]}).")
+            return None
+
+        res = requests.get(current_url, headers=headers, timeout=timeout, stream=True, allow_redirects=False)
+        try:
+            status = getattr(res, "status_code", None)
+            res_headers = getattr(res, "headers", None) or {}
+            if status in (301, 302, 303, 307, 308):
+                loc = res_headers.get("Location") or res_headers.get("location")
+                if not loc:
+                    return None
+                current_url = urljoin(current_url, loc.strip())
+                continue
+
+            if status != 200:
+                return None
+
+            content_len = res_headers.get("Content-Length") or res_headers.get("content-length")
+            if content_len:
+                try:
+                    if int(content_len) > limit:
+                        print(f"🚫 Unduhan ditolak: Content-Length ({content_len} bytes) melebihi batas {limit} bytes.")
+                        return None
+                except (ValueError, TypeError):
+                    pass
+
+            chunks = bytearray()
+            iter_fn = getattr(res, "iter_content", None)
+            if callable(iter_fn):
+                for chunk in iter_fn(chunk_size=65536):
+                    if not chunk:
+                        continue
+                    if isinstance(chunk, (bytes, bytearray)):
+                        chunks.extend(chunk)
+                        if len(chunks) > limit:
+                            print(f"🚫 Unduhan dibatalkan: Ukuran stream melebihi batas {limit} bytes.")
+                            return None
+
+            if chunks:
+                return bytes(chunks)
+
+            # Fallback untuk objek mock sederhana pada unit test yang hanya mengisi res.content
+            raw_content = getattr(res, "content", None)
+            if isinstance(raw_content, (bytes, bytearray)):
+                if len(raw_content) > limit:
+                    print(f"🚫 Unduhan ditolak: Ukuran konten ({len(raw_content)} bytes) melebihi batas {limit} bytes.")
+                    return None
+                return bytes(raw_content)
+            return None
+        finally:
+            close_fn = getattr(res, "close", None)
+            if callable(close_fn):
+                try:
+                    close_fn()
+                except Exception:
+                    pass
+
+    print("🚫 Unduhan dibatalkan: Terlalu banyak redirect.")
+    return None
+
 def identify_watch_with_gemini(image_url=None, image_bytes=None, jpeg_thumbnail=None, chat_id=None, id_message=None):
     """
     Menganalisis foto jam tangan menggunakan Gemini Vision multimodal (gemini-3.1-flash-lite / gemini-3.5-flash).
@@ -1180,17 +1352,17 @@ def identify_watch_with_gemini(image_url=None, image_bytes=None, jpeg_thumbnail=
     }
 
     try:
-        # 1. Coba unduh gambar dari downloadUrl utama
+        # 1. Coba unduh gambar dari downloadUrl utama (dengan proteksi SSRF & batas ukuran)
         if not image_bytes and image_url:
             print(f"📥 Mengunduh gambar untuk analisis Gemini Vision dari: {image_url[:80]}...")
             try:
-                img_res = requests.get(image_url, headers=headers, timeout=20)
-                if img_res.status_code == 200 and len(img_res.content) > 100:
-                    image_bytes = img_res.content
+                dl_bytes = safe_download_bytes(image_url, headers=headers, timeout=20)
+                if dl_bytes and len(dl_bytes) > 100:
+                    image_bytes = dl_bytes
                 else:
-                    print(f"⚠️ Gagal unduh downloadUrl langsung: HTTP {img_res.status_code}")
+                    print("⚠️ Gagal unduh downloadUrl langsung atau URL tidak lolos validasi keamanan.")
             except Exception as dl_err:
-                print(f"⚠️ Exception unduh downloadUrl langsung: {dl_err}")
+                print(f"⚠️ Exception unduh downloadUrl langsung: {sanitize_error_message(dl_err)}")
 
         # 2. Fallback: Request link unduh segar via Green API downloadFile API jika tersedia
         if not image_bytes and GREEN_API_ID_INSTANCE and GREEN_API_API_TOKEN and chat_id and id_message:
@@ -1200,12 +1372,12 @@ def identify_watch_with_gemini(image_url=None, image_bytes=None, jpeg_thumbnail=
                 if dl_res.status_code == 200:
                     fresh_url = dl_res.json().get("downloadUrl")
                     if fresh_url:
-                        res_fresh = requests.get(fresh_url, headers=headers, timeout=20)
-                        if res_fresh.status_code == 200 and len(res_fresh.content) > 100:
-                            image_bytes = res_fresh.content
+                        fresh_bytes = safe_download_bytes(fresh_url, headers=headers, timeout=20)
+                        if fresh_bytes and len(fresh_bytes) > 100:
+                            image_bytes = fresh_bytes
                             print("📥 Berhasil mengunduh gambar via Green API downloadFile endpoint.")
             except Exception as api_dl_err:
-                print(f"⚠️ Fallback Green API downloadFile gagal: {api_dl_err}")
+                print(f"⚠️ Fallback Green API downloadFile gagal: {sanitize_error_message(api_dl_err)}")
 
         # 3. Fallback: Gunakan jpegThumbnail dari payload jika download link gagal
         if not image_bytes and jpeg_thumbnail:
@@ -1274,10 +1446,14 @@ def identify_watch_with_gemini(image_url=None, image_bytes=None, jpeg_thumbnail=
             }
         }
 
+        gemini_headers = {
+            "Content-Type": "application/json",
+            "x-goog-api-key": GEMINI_API_KEY
+        }
         for model_name in models_to_try:
-            url = f"https://generativelanguage.googleapis.com/v1beta/models/{model_name}:generateContent?key={GEMINI_API_KEY}"
+            url = f"https://generativelanguage.googleapis.com/v1beta/models/{model_name}:generateContent"
             try:
-                res = requests.post(url, json=payload, timeout=25)
+                res = requests.post(url, json=payload, headers=gemini_headers, timeout=25)
                 if res.status_code == 200:
                     res_json = res.json()
                     candidates = res_json.get("candidates", [])
@@ -1302,10 +1478,10 @@ def identify_watch_with_gemini(image_url=None, image_bytes=None, jpeg_thumbnail=
                 else:
                     print(f"⚠️ Gemini Vision ({model_name}) HTTP {res.status_code}: {res.text[:120]}")
             except Exception as m_err:
-                print(f"⚠️ Exception memanggil Gemini ({model_name}): {m_err}")
+                print(f"⚠️ Exception memanggil Gemini ({model_name}): {sanitize_error_message(m_err)}")
 
     except Exception as e:
-        print(f"❌ Error identify_watch_with_gemini: {e}")
+        print(f"❌ Error identify_watch_with_gemini: {sanitize_error_message(e)}")
 
     return None
 
@@ -1328,20 +1504,20 @@ def verify_watch_visually_with_gemini(inquiry_image_bytes, candidate_a, candidat
         if not url_a or not url_b:
             return None
 
-        # Download featured image for candidate A & B (timeout 10s each with browser headers)
+        # Download featured image for candidate A & B (dengan proteksi SSRF & batas ukuran)
         try:
-            res_a = requests.get(url_a, headers=headers, timeout=10)
-            res_b = requests.get(url_b, headers=headers, timeout=10)
-            if res_a.status_code != 200 or res_b.status_code != 200:
+            bytes_a = safe_download_bytes(url_a, headers=headers, timeout=10)
+            bytes_b = safe_download_bytes(url_b, headers=headers, timeout=10)
+            if not bytes_a or not bytes_b:
                 print("⚠️ Gagal mengunduh gambar kandidat untuk verifikasi visual.")
                 return None
         except Exception as dl_err:
-            print(f"⚠️ Exception unduh gambar kandidat: {dl_err}")
+            print(f"⚠️ Exception unduh gambar kandidat: {sanitize_error_message(dl_err)}")
             return None
 
         b64_inquiry = base64.b64encode(inquiry_image_bytes).decode("utf-8")
-        b64_a = base64.b64encode(res_a.content).decode("utf-8")
-        b64_b = base64.b64encode(res_b.content).decode("utf-8")
+        b64_a = base64.b64encode(bytes_a).decode("utf-8")
+        b64_b = base64.b64encode(bytes_b).decode("utf-8")
 
         prompt = (
             "You are an expert luxury watch catalog matching assistant at IDWX.\n"
@@ -1386,10 +1562,14 @@ def verify_watch_visually_with_gemini(inquiry_image_bytes, candidate_a, candidat
             "gemini-3.5-flash",
             "gemini-3.6-flash"
         ]
+        gemini_headers = {
+            "Content-Type": "application/json",
+            "x-goog-api-key": GEMINI_API_KEY
+        }
         for model_name in models_to_try:
-            url = f"https://generativelanguage.googleapis.com/v1beta/models/{model_name}:generateContent?key={GEMINI_API_KEY}"
+            url = f"https://generativelanguage.googleapis.com/v1beta/models/{model_name}:generateContent"
             try:
-                res = requests.post(url, json=payload, timeout=20)
+                res = requests.post(url, json=payload, headers=gemini_headers, timeout=20)
                 if res.status_code == 200:
                     res_json = res.json()
                     candidates = res_json.get("candidates", [])
@@ -2275,24 +2455,29 @@ def normalize_blogger_image_url(url):
 
 def is_image_url_accessible(url, timeout=5):
     """
-    Memeriksa apakah URL gambar mengembalikan HTTP 200 OK sehingga aman dikirim via Green API.
+    Memeriksa apakah URL gambar aman (anti-SSRF) dan mengembalikan HTTP 200 OK sehingga aman dikirim via Green API.
     """
-    if not url:
+    if not is_safe_media_url(url):
         return False
-    # Fast path: URL dari CDN Google / Blogspot / Shopify dijamin valid dan dapat diakses langsung
-    if "googleusercontent.com" in url or "bp.blogspot.com" in url or "cdn.shopify.com" in url:
+    # Fast path: URL dari hostname resmi CDN Google / Blogspot / Shopify dijamin valid
+    host = (urlparse(url.strip()).hostname or "").lower()
+    if any(host == h or host.endswith("." + h) for h in ("googleusercontent.com", "bp.blogspot.com", "cdn.shopify.com")):
         return True
     try:
-        r = requests.head(url, timeout=timeout, allow_redirects=True)
+        r = requests.head(url, timeout=timeout, allow_redirects=False)
         if r.status_code == 200:
             return True
         if r.status_code in [400, 404]:
             return False
-        # Server yang menolak HEAD dicoba via GET stream
-        r_get = requests.get(url, stream=True, timeout=timeout, allow_redirects=True)
-        return r_get.status_code == 200
+        # Server yang menolak HEAD dicoba via GET stream terbatas (tanpa redirect liar)
+        r_get = requests.get(url, stream=True, timeout=timeout, allow_redirects=False)
+        try:
+            return r_get.status_code == 200
+        finally:
+            if callable(getattr(r_get, "close", None)):
+                r_get.close()
     except Exception as e:
-        print(f"⚠️ Cek akses gambar ({url[:60]}...): {e}")
+        print(f"⚠️ Cek akses gambar ({url[:60]}...): {sanitize_error_message(e)}")
         return False
 
 def extract_first_image_from_post(post):
@@ -3477,16 +3662,16 @@ def download_all_images_from_blogspot(sku, output_dir=None, post=None):
         download_success = False
         for cand_url in candidates:
             try:
-                res = requests.get(cand_url, headers=headers, timeout=30)
-                if res.status_code == 200 and len(res.content) > 0:
+                img_bytes = safe_download_bytes(cand_url, headers=headers, timeout=30)
+                if img_bytes and len(img_bytes) > 0:
                     with open(filepath, 'wb') as f:
-                        f.write(res.content)
+                        f.write(img_bytes)
                     downloaded_files.append(filepath)
                     download_success = True
-                    print(f"   ✅ [{idx}/{len(image_urls)}] Tersimpan: {filename} ({len(res.content)} bytes)")
+                    print(f"   ✅ [{idx}/{len(image_urls)}] Tersimpan: {filename} ({len(img_bytes)} bytes)")
                     break
             except Exception as e:
-                print(f"   ⚠️ Gagal download {cand_url}: {e}")
+                print(f"   ⚠️ Gagal download {cand_url}: {sanitize_error_message(e)}")
 
         if not download_success:
             print(f"   ❌ Gagal mendownload gambar {idx} dari semua kandidat URL.")
@@ -5278,7 +5463,8 @@ def wa_webhook():
         return jsonify({"status": "success", "sheets_response": res_data}), 200
 
     except Exception as e:
-        print(f"❌ Error Webhook: {e}")
+        safe_err = sanitize_error_message(e)
+        print(f"❌ Error Webhook: {safe_err}")
         try:
             if chat_id and caption:
                 pesan_err = (
@@ -5286,24 +5472,68 @@ def wa_webhook():
                     f"━━━━━━━━━━━━━━━━━━\n"
                     f"👤 *Pengirim:* {sender_name}\n"
                     f"📝 *Perintah:* `{caption[:80]}`\n\n"
-                    f"❌ *Kendala:* Terjadi error saat memproses (`{str(e)}`). Silakan coba kirim ulang dalam beberapa saat."
+                    f"❌ *Kendala:* Terjadi kendala internal saat memproses perintah. Silakan coba kirim ulang dalam beberapa saat."
                 )
                 kirim_balasan_wa(chat_id, pesan_err.strip())
         except Exception as send_err:
-            print(f"⚠️ Gagal mengirim notifikasi error ke WA: {send_err}")
-        return jsonify({"status": "error", "message": str(e)}), 200
+            print(f"⚠️ Gagal mengirim notifikasi error ke WA: {sanitize_error_message(send_err)}")
+        return jsonify({"status": "error", "message": "Internal server error"}), 200
+
+def is_valid_download_api_auth(req_headers):
+    """
+    Memvalidasi autentikasi endpoint /api/download_photos (HIGH-01) via header Authorization atau X-API-Key.
+    Menggunakan DOWNLOAD_API_TOKEN (atau fallback ke GREEN_API_WEBHOOK_TOKEN). Fail-closed jika kosong.
+    """
+    expected = (DOWNLOAD_API_TOKEN or GREEN_API_WEBHOOK_TOKEN or "").strip()
+    if not expected:
+        return False
+    if not req_headers or not hasattr(req_headers, "get"):
+        return False
+
+    auth_val = (req_headers.get("Authorization") or "").strip()
+    api_key_val = (req_headers.get("X-API-Key") or "").strip()
+    expected_bare = re.sub(r'^bearer\s+', '', expected, flags=re.IGNORECASE).strip()
+
+    for provided in (auth_val, api_key_val):
+        if not provided:
+            continue
+        if hmac.compare_digest(provided, expected):
+            return True
+        provided_bare = re.sub(r'^bearer\s+', '', provided, flags=re.IGNORECASE).strip()
+        if re.match(r'^bearer\s+\S+$', provided, flags=re.IGNORECASE) and hmac.compare_digest(provided_bare, expected_bare):
+            return True
+        if hmac.compare_digest(provided, expected_bare):
+            return True
+    return False
 
 @app.route("/api/download_photos", methods=["GET", "POST"])
 def api_download_photos():
     """
-    Endpoint API manual untuk mendownload semua foto produk dari Blogspot berdasarkan SKU.
-    Contoh: /api/download_photos?sku=2034349
+    Endpoint API terproteksi untuk mendownload semua foto produk dari Blogspot berdasarkan SKU (HIGH-01).
+    Wajib menyertakan header 'Authorization: Bearer <token>' atau 'X-API-Key: <token>'.
     """
+    req_headers = getattr(request, "headers", None)
+    if not is_valid_download_api_auth(req_headers):
+        return jsonify({"status": "unauthorized", "message": "API token tidak valid atau tidak disertakan"}), 401
+
     sku = request.args.get("sku") or (request.get_json(silent=True) or {}).get("sku")
     if not sku:
         return jsonify({"status": "error", "message": "Parameter 'sku' wajib disertakan"}), 400
     res = download_all_images_from_blogspot(sku)
-    return jsonify(res), (200 if res.get("status") == "success" else 404)
+
+    # Sanitasi output publik: hapus path filesystem internal (output_dir, downloaded_files) & raw Blogger post
+    safe_res = {
+        "status": res.get("status", "error"),
+        "sku": res.get("sku", sku),
+        "post_title": res.get("post_title", ""),
+        "publish_date": res.get("publish_date", ""),
+        "total_images": res.get("total_images", 0),
+        "total_downloaded": res.get("total_downloaded", 0),
+        "image_urls": res.get("image_urls", [])
+    }
+    if res.get("message"):
+        safe_res["message"] = res["message"]
+    return jsonify(safe_res), (200 if res.get("status") == "success" else 404)
 
 if __name__ == "__main__":
     import sys
@@ -5315,4 +5545,7 @@ if __name__ == "__main__":
         else:
             print("Penggunaan CLI: python3 flask_app.py foto <SKU>")
     else:
-        app.run(host="0.0.0.0", port=5000, debug=True)
+        debug_mode = os.getenv("FLASK_DEBUG", "false").strip().lower() == "true"
+        host_addr = os.getenv("FLASK_HOST", "127.0.0.1")
+        port_num = int(os.getenv("FLASK_PORT", "5000"))
+        app.run(host=host_addr, port=port_num, debug=debug_mode)

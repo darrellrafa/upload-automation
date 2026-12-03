@@ -1064,5 +1064,119 @@ class TestWebhookFlowSimulation(unittest.TestCase):
             self.assertEqual(res4.get("status"), "ignored")
             self.assertEqual(res4.get("reason"), "Not target group/chat")
 
+    @patch("flask_app.download_all_images_from_blogspot")
+    def test_high01_api_download_photos_requires_auth_and_sanitizes_response(self, mock_dl):
+        """HIGH-01: /api/download_photos wajib token dan tidak boleh membocorkan output_dir/post mentah."""
+        mock_dl.return_value = {
+            "status": "success",
+            "sku": "2034349",
+            "post_title": "[FOR SALE] ROLEX DATEJUST",
+            "publish_date": "1 Dec 2026",
+            "total_images": 2,
+            "total_downloaded": 2,
+            "image_urls": ["https://blogger.googleusercontent.com/img/1.jpg"],
+            "downloaded_files": ["/home/server/downloaded_images/2034349/2034349_1.jpg"],
+            "output_dir": "/home/server/downloaded_images/2034349",
+            "post": {"id": "raw-internal-id", "content": "<p>secret html</p>"}
+        }
+        flask_app.request.args = {"sku": "2034349"}
+
+        # 1. Tanpa header auth -> HTTP 401
+        flask_app.request.headers = {}
+        res_unauth, code_unauth = flask_app.api_download_photos()
+        self.assertEqual(code_unauth, 401)
+        self.assertEqual(res_unauth.get("status"), "unauthorized")
+        mock_dl.assert_not_called()
+
+        # 2. Dengan header X-API-Key valid -> HTTP 200 dan field sensitif terhapus
+        flask_app.request.headers = {"X-API-Key": "test_webhook_secret_token_32chars"}
+        res_ok, code_ok = flask_app.api_download_photos()
+        self.assertEqual(code_ok, 200)
+        self.assertEqual(res_ok.get("status"), "success")
+        self.assertEqual(res_ok.get("sku"), "2034349")
+        self.assertNotIn("output_dir", res_ok)
+        self.assertNotIn("downloaded_files", res_ok)
+        self.assertNotIn("post", res_ok)
+
+    def test_high02_ssrf_url_validation_and_size_limit(self):
+        """HIGH-02: Validasi domain allowlist, blokir SSRF/IP privat, redirect jahat, & batas ukuran unduhan."""
+        # URL berbahaya harus ditolak
+        unsafe_urls = [
+            "http://169.254.169.254/latest/meta-data/",
+            "http://127.0.0.1:5000/admin",
+            "http://localhost/secret",
+            "http://10.0.0.5/internal.jpg",
+            "file:///etc/passwd",
+            "https://evil.com/googleusercontent.com/fake.jpg",
+            "https://user:pass@cdn.shopify.com/watch.jpg",
+            ""
+        ]
+        for u in unsafe_urls:
+            self.assertFalse(flask_app.is_safe_media_url(u), f"URL tidak aman harus ditolak: {u}")
+
+        # URL CDN media terpercaya harus diterima (mock DNS ke IP publik agar konsisten di offline sandbox)
+        safe_urls = [
+            "https://sw-media.storage.greenapi.net/9901742665/watch.jpg",
+            "https://sw-media.storage.yandexcloud.net/bucket/watch.jpg",
+            "https://cdn.shopify.com/s/files/1/watch.jpg",
+            "https://blogger.googleusercontent.com/img/b/watch.jpg"
+        ]
+        with patch("socket.getaddrinfo", return_value=[(2, 1, 6, "", ("93.184.216.34", 0))]):
+            for u in safe_urls:
+                self.assertTrue(flask_app.is_safe_media_url(u), f"URL CDN resmi harus diterima: {u}")
+
+            # DNS rebinding ke IP privat (127.0.0.1) harus ditolak
+            with patch("socket.getaddrinfo", return_value=[(2, 1, 6, "", ("127.0.0.1", 0))]):
+                self.assertFalse(flask_app.is_safe_media_url("https://cdn.shopify.com/rebind.jpg"))
+
+            # Redirect ke IP metadata (SSRF via 302) harus diblokir
+            mock_redir = MagicMock()
+            mock_redir.status_code = 302
+            mock_redir.headers = {"Location": "http://169.254.169.254/latest/meta-data/"}
+            with patch("requests.get", return_value=mock_redir):
+                self.assertIsNone(flask_app.safe_download_bytes("https://cdn.shopify.com/redirect.jpg"))
+
+            # File melebihi batas max_bytes harus dibatalkan
+            mock_big = MagicMock()
+            mock_big.status_code = 200
+            mock_big.headers = {"Content-Length": "99999999"}
+            with patch("requests.get", return_value=mock_big):
+                self.assertIsNone(flask_app.safe_download_bytes("https://cdn.shopify.com/huge.jpg", max_bytes=1024))
+
+    @patch("flask_app.kirim_balasan_wa")
+    def test_med03_error_sanitization_and_gemini_header_auth(self, mock_kirim_wa):
+        """MED-03: Error tidak boleh membocorkan API key/exception mentah & Gemini memakai header x-goog-api-key."""
+        # 1. Uji redaksi sanitizer
+        raw_err = "HTTPSConnectionPool: https://generativelanguage.googleapis.com/v1beta?key=AIzaSySecretKey12345678901234567890 and /waInstance7100/downloadFile/secretToken999"
+        redacted = flask_app.sanitize_error_message(raw_err)
+        self.assertNotIn("AIzaSySecretKey", redacted)
+        self.assertNotIn("secretToken999", redacted)
+        self.assertIn("[REDACTED]", redacted)
+
+        # 2. Uji wa_webhook exception handler tidak membocorkan raw exception ke WA/HTTP JSON
+        flask_app.request.get_json = MagicMock(side_effect=RuntimeError("Secret leak ?key=AIzaSySecretKey12345678901234567890"))
+        res, code = wa_webhook()
+        self.assertEqual(code, 200)
+        self.assertEqual(res.get("status"), "error")
+        self.assertEqual(res.get("message"), "Internal server error")
+        self.assertNotIn("AIzaSySecretKey", str(res))
+
+        # 3. Uji identify_watch_with_gemini mengirim API key via header x-goog-api-key (bukan ?key= di URL)
+        mock_gem_res = MagicMock()
+        mock_gem_res.status_code = 200
+        mock_gem_res.json.return_value = {
+            "candidates": [{"content": {"parts": [{"text": '{"brand": "Rolex", "model": "Air King"}'}]}}]
+        }
+        with patch.object(flask_app, "GEMINI_API_KEY", "AIzaSyDummyHeaderTestKey1234567890"), \
+             patch("requests.post", return_value=mock_gem_res) as mock_post:
+            parsed = flask_app.identify_watch_with_gemini(image_bytes=b"fake_jpeg_bytes_1234567890")
+            self.assertIsNotNone(parsed)
+            self.assertEqual(parsed.get("brand"), "Rolex")
+            called_url = mock_post.call_args[0][0]
+            called_headers = mock_post.call_args[1].get("headers", {})
+            self.assertNotIn("?key=", called_url)
+            self.assertNotIn("AIzaSyDummyHeaderTestKey", called_url)
+            self.assertEqual(called_headers.get("x-goog-api-key"), "AIzaSyDummyHeaderTestKey1234567890")
+
 if __name__ == "__main__":
     unittest.main()

@@ -360,10 +360,14 @@ def parse_cs_inquiry_with_gemini(customer_msg, chat_history=None):
             "generationConfig": {"response_mime_type": "application/json", "temperature": 0.1}
         }
 
+        gemini_headers = {
+            "Content-Type": "application/json",
+            "x-goog-api-key": GEMINI_API_KEY
+        }
         for model_name in models_to_try:
-            url = f"https://generativelanguage.googleapis.com/v1beta/models/{model_name}:generateContent?key={GEMINI_API_KEY}"
+            url = f"https://generativelanguage.googleapis.com/v1beta/models/{model_name}:generateContent"
             try:
-                res = requests.post(url, json=payload, timeout=12)
+                res = requests.post(url, json=payload, headers=gemini_headers, timeout=12)
                 if res.status_code == 200:
                     candidates = res.json().get("candidates", [])
                     if candidates:
@@ -462,10 +466,14 @@ def generate_cs_response_with_gemini(customer_msg, matched_watches, intent_info,
 
     raw_reply = None
     if GEMINI_API_KEY:
+        gemini_headers = {
+            "Content-Type": "application/json",
+            "x-goog-api-key": GEMINI_API_KEY
+        }
         for model_name in models_to_try:
-            url = f"https://generativelanguage.googleapis.com/v1beta/models/{model_name}:generateContent?key={GEMINI_API_KEY}"
+            url = f"https://generativelanguage.googleapis.com/v1beta/models/{model_name}:generateContent"
             try:
-                res = requests.post(url, json=payload, timeout=15)
+                res = requests.post(url, json=payload, headers=gemini_headers, timeout=15)
                 if res.status_code == 200:
                     candidates = res.json().get("candidates", [])
                     if candidates:
