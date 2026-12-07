@@ -5438,11 +5438,6 @@ def wa_webhook():
                 pesan_konfirmasi += "⏭️ *Spreadsheet:* Dilewati (Bukan tag CONSIGNMENT_PS / CONSIGNMENT_PO)\n"
 
             kirim_balasan_wa(chat_id, pesan_konfirmasi.strip())
-            # Kirim juga salinan feedback REPRICE ke grup feedback tambahan (jika dikonfigurasi di .env)
-            for extra_gid in REPRICE_FEEDBACK_EXTRA_TARGETS:
-                if extra_gid and extra_gid.strip().lower() != chat_id.strip().lower():
-                    print(f"📤 Meneruskan laporan {cmd_type} ke grup feedback tambahan: {extra_gid}")
-                    kirim_balasan_wa(extra_gid, pesan_konfirmasi.strip())
 
             return jsonify({
                 "status": "success",

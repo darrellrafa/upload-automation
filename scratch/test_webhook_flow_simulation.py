@@ -1265,5 +1265,23 @@ class TestWebhookFlowSimulation(unittest.TestCase):
         self.assertEqual(sent_targets, [reprice_group, feedback_group])
         self.assertEqual(mock_kirim_wa.call_args_list[0][0][1], mock_kirim_wa.call_args_list[1][0][1])
 
+        # 5. REPOST dari grup REPRICE saat REPRICE_FEEDBACK_EXTRA_TARGETS aktif -> SUKSES tanpa crash
+        #    dan feedback hanya dikirim ke grup asal (tidak bocor ke grup feedback REPRICE & tidak kirim pesan error)
+        mock_kirim_wa.reset_mock()
+        flask_app.request.get_json = MagicMock(return_value={
+            "typeWebhook": "incomingMessageReceived",
+            "idMessage": "msg-rule-007",
+            "senderData": {"chatId": reprice_group, "senderName": "Dylan Baru"},
+            "messageData": {"typeMessage": "textMessage", "textMessageData": {"textMessage": "repost SKU-999"}}
+        })
+        res_repost, code_repost = wa_webhook()
+        self.assertEqual(code_repost, 200)
+        self.assertEqual(res_repost.get("status"), "success")
+        self.assertEqual(res_repost.get("command"), "REPOST")
+        mock_blog_repost.assert_called_once()
+        repost_targets = [call[0][0] for call in mock_kirim_wa.call_args_list]
+        self.assertEqual(repost_targets, [reprice_group])
+        self.assertIn("LAPORAN REPOST IDWX", mock_kirim_wa.call_args_list[0][0][1])
+
 if __name__ == "__main__":
     unittest.main()
