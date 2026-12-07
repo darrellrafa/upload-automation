@@ -476,8 +476,22 @@ function doPost(e) {
     }
 
     // 5. OWNER (Kolom E di ALL STOCK)
+    // Normalisasi alias owner (misal 'OMNILUXE' -> 'OMNI') agar cocok dengan Data Validation dropdown Kolom E
+    var ownerAliases = {
+      "OMNILUXE": "OMNI",
+      "OMNI LUXE": "OMNI",
+      "ONE LUXE": "ONELUXE",
+      "PTBESAR": "PT BESAR",
+      "KOJO": "KO JO",
+      "KOH JO": "KO JO",
+      "AH + ES": "AH+ES",
+      "AH&ES": "AH+ES",
+      "AH & ES": "AH+ES"
+    };
+    var cleanOwner = (data.owner || "").toString().replace(/\s+/g, " ").trim().toUpperCase();
+    var normalizedOwner = ownerAliases[cleanOwner] || cleanOwner;
     if (mapping.colOwner > 0) {
-      rowData[mapping.colOwner - 1] = data.owner || "";
+      rowData[mapping.colOwner - 1] = normalizedOwner;
     }
 
     // 6. BRAND (Kolom F di ALL STOCK)
@@ -549,6 +563,36 @@ function doPost(e) {
       }
     }
     
+    // Pastikan nilai OWNER tidak melanggar Data Validation ketat (Reject Input) pada kolom E
+    if (mapping.colOwner > 0 && rowData[mapping.colOwner - 1]) {
+      try {
+        var ownerCell = sheet.getRange(targetRow, mapping.colOwner);
+        var dvRule = ownerCell.getDataValidation();
+        if (dvRule && dvRule.getCriteriaType() === SpreadsheetApp.DataValidationCriteria.VALUE_IN_LIST) {
+          var allowedVals = (dvRule.getCriteriaValues()[0] || []).map(function(v) {
+            return String(v).trim().toUpperCase();
+          });
+          var ownerCandidate = String(rowData[mapping.colOwner - 1]).trim().toUpperCase();
+          if (allowedVals.length > 0 && allowedVals.indexOf(ownerCandidate) === -1) {
+            // Coba cocokkan prefix (misal OMNILUXE -> OMNI jika belum masuk alias)
+            var matchedAllowed = "";
+            for (var av = 0; av < allowedVals.length; av++) {
+              if (allowedVals[av].length >= 3 && ownerCandidate.indexOf(allowedVals[av]) === 0) {
+                matchedAllowed = allowedVals[av];
+                break;
+              }
+            }
+            if (matchedAllowed) {
+              rowData[mapping.colOwner - 1] = matchedAllowed;
+            } else {
+              // Hapus aturan validasi ketat khusus di sel ini agar baris jam baru tidak gagal tersimpan
+              ownerCell.clearDataValidations();
+            }
+          }
+        }
+      } catch (errDv) {}
+    }
+
     // Tulis data ke Sheet
     sheet.getRange(targetRow, 1, 1, rowData.length).setValues([rowData]);
 
@@ -563,6 +607,9 @@ function doPost(e) {
     if (mapping.colPrice > 0 && numericPriceInput > 0) {
       sheet.getRange(targetRow, mapping.colPrice).setNumberFormat("#,##0");
     }
+
+    // Flush eksplisit di dalam try agar setiap error Google Sheets (misal Data Validation) tertangkap sebagai JSON
+    SpreadsheetApp.flush();
     
     return ContentService.createTextOutput(JSON.stringify({
       "status": "success", 

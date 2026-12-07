@@ -158,6 +158,27 @@ def strip_brand_from_title(title, vendor="Unknown", matched_keyword=""):
 
     return clean
 
+# Mapping alias nama OWNER dari Blogspot agar selalu cocok dengan Data Validation Dropdown kolom E (OWNER)
+# di Google Spreadsheet Slow Moving (Tab ALL STOCK)
+SLOW_MOVING_OWNER_ALIASES = {
+    "OMNILUXE": "OMNI",
+    "OMNI LUXE": "OMNI",
+    "ONE LUXE": "ONELUXE",
+    "PTBESAR": "PT BESAR",
+    "KOJO": "KO JO",
+    "KOH JO": "KO JO",
+    "AH + ES": "AH+ES",
+    "AH&ES": "AH+ES",
+    "AH & ES": "AH+ES",
+}
+
+def normalize_slow_moving_owner(raw_owner):
+    """Menormalkan nama owner (misal 'Omniluxe' -> 'OMNI') agar tidak ditolak Data Validation Tab ALL STOCK."""
+    if not raw_owner:
+        return ""
+    cleaned = re.sub(r'\s+', ' ', str(raw_owner).strip()).upper()
+    return SLOW_MOVING_OWNER_ALIASES.get(cleaned, cleaned)
+
 # ==========================================
 # 2. AUTENTIKASI OAUTH GOOGLE (BLOGGER, DRIVE, YOUTUBE)
 # ==========================================
@@ -1167,8 +1188,9 @@ def process_photo_studio(blogger_service, urls):
                 if is_featured:
                     print(f"   ⭐ Item FEATURED. Mengirim data ke Spreadsheet Slow Moving (Tab ALL STOCK)...")
                     tanggal_hari_ini = now.strftime("%d/%m/%Y")
+                    normalized_owner = normalize_slow_moving_owner(owner)
                     payload_featured = {
-                        "date": tanggal_hari_ini, "owner": owner.upper() if owner else "", "brand": vendor.upper(),
+                        "date": tanggal_hari_ini, "owner": normalized_owner, "brand": vendor.upper(),
                         "description": display_title_no_year.upper(), "year": year, "condition": condition.upper(),
                         "price": price, "reference": reference, "serial_number": sku_pencarian, "link": url
                     }
@@ -1190,7 +1212,8 @@ def process_photo_studio(blogger_service, urls):
                                     else:
                                         print(f"   ⚠️ Percobaan {feat_attempt}/{max_feat_attempts} gagal update Sheets Featured: {res_feat_data.get('message')}")
                                 except Exception as ej:
-                                    print(f"   ⚠️ Percobaan {feat_attempt}/{max_feat_attempts} respons non-JSON ({res_feat.status_code}): {res_feat.text[:120]}")
+                                    err_body_txt = re.sub(r'\s+', ' ', BeautifulSoup(res_feat.text, 'html.parser').get_text()).strip()
+                                    print(f"   ⚠️ Percobaan {feat_attempt}/{max_feat_attempts} respons non-JSON ({res_feat.status_code}): {err_body_txt[:220]}")
                             else:
                                 print(f"   ⚠️ Percobaan {feat_attempt}/{max_feat_attempts} HTTP {res_feat.status_code}: {res_feat.text[:120]}")
                         except requests.exceptions.Timeout:
