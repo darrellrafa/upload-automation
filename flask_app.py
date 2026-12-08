@@ -2491,26 +2491,30 @@ def ekstraksi_serial_number(caption):
 
     return "INPUT-MANUAL"
 
-def normalize_blogger_image_url(url):
+def normalize_blogger_image_url(url, original_res=False):
     """
-    Memastikan URL gambar Blogger memiliki parameter resolusi tinggi (/s1600/ atau =s0)
-    sehingga tidak menghasilkan HTTP 400 Bad Request saat di-download oleh Green API.
+    Memastikan URL gambar Blogger memiliki parameter resolusi tinggi:
+    - original_res=True  -> resolusi asli/penuh (/s0/ atau =s0) tanpa kompresi downscale (untuk fitur FOTO / download).
+    - original_res=False -> resolusi tinggi (/s1600/ atau =s0) untuk lampiran laporan status ringan.
     """
     if not url:
         return None
     url = url.strip()
     if url.startswith("//"):
         url = "https:" + url
+    size_seg = "s0" if original_res else "s1600"
     if 'blogger.googleusercontent.com/img/b/' in url:
         if re.search(r'/(?:s\d+|w\d+-h\d+[^/]*)/([^/]+)$', url):
-            url = re.sub(r'/(?:s\d+|w\d+-h\d+[^/]*)/([^/]+)$', r'/s1600/\1', url)
-        elif not re.search(r'/s1600/([^/]+)$', url):
-            url = re.sub(r'/([^/]+)$', r'/s1600/\1', url)
+            url = re.sub(r'/(?:s\d+|w\d+-h\d+[^/]*)/([^/]+)$', rf'/{size_seg}/\1', url)
+        elif not re.search(rf'/{size_seg}/([^/]+)$', url):
+            url = re.sub(r'/([^/]+)$', rf'/{size_seg}/\1', url)
     elif 'googleusercontent.com' in url or 'bp.blogspot.com' in url:
         if re.search(r'/(?:s\d+|w\d+-h\d+[^/]*)/([^/]+)$', url):
-            url = re.sub(r'/(?:s\d+|w\d+-h\d+[^/]*)/([^/]+)$', r'/s1600/\1', url)
-        elif re.search(r'=(s\d+|w\d+-h\d+[^/]*)$', url):
-            url = re.sub(r'=(s\d+|w\d+-h\d+[^/]*)$', '=s0', url)
+            url = re.sub(r'/(?:s\d+|w\d+-h\d+[^/]*)/([^/]+)$', rf'/{size_seg}/\1', url)
+        elif re.search(r'=(?:s\d+|w\d+-h\d+)[^/]*$', url):
+            url = re.sub(r'=(?:s\d+|w\d+-h\d+)[^/]*$', '=s0', url)
+        elif original_res and '/img/a/' in url and '=' not in url.rsplit('/', 1)[-1]:
+            url = url + '=s0'
     return url
 
 def is_image_url_accessible(url, timeout=5):
@@ -2584,8 +2588,8 @@ def extract_first_image_from_post(post):
 
 def extract_all_images_from_post(post):
     """
-    Mengekstrak seluruh URL gambar beresolusi tinggi dari postingan Blogspot
-    berdasarkan urutan tampilan di artikel HTML, dinormalisasi ke ukuran original/high-res (/s1600/ atau =s0).
+    Mengekstrak seluruh URL gambar beresolusi asli/penuh (high-resolution original: /s0/ atau =s0)
+    dari postingan Blogspot berdasarkan urutan tampilan di artikel HTML.
     """
     if not post:
         return []
@@ -2605,7 +2609,7 @@ def extract_all_images_from_post(post):
                         if re.search(r'\.(jpg|jpeg|png|webp)($|\?)', href, re.IGNORECASE) or 'googleusercontent.com' in href or 'bp.blogspot.com' in href:
                             raw_url = href
 
-                    norm_url = normalize_blogger_image_url(raw_url)
+                    norm_url = normalize_blogger_image_url(raw_url, original_res=True)
                     if norm_url and norm_url not in image_urls:
                         image_urls.append(norm_url)
         except Exception as e:
@@ -2617,7 +2621,7 @@ def extract_all_images_from_post(post):
         for img_obj in api_images:
             url = img_obj.get("url") if isinstance(img_obj, dict) else img_obj
             if url:
-                norm_url = normalize_blogger_image_url(str(url).strip())
+                norm_url = normalize_blogger_image_url(str(url).strip(), original_res=True)
                 if norm_url and norm_url not in image_urls:
                     image_urls.append(norm_url)
 
@@ -2869,28 +2873,43 @@ def kirim_semua_foto_wa(chat_id, image_urls, sku, post_title=""):
     except Exception as e:
         print(f"⚠️ Gagal kirim pesan pengantar foto: {e}")
 
-    # 2. Kirim setiap foto ke WhatsApp
+    # 2. Kirim setiap foto ke WhatsApp (prioritas resolusi asli /s0/ atau =s0, fallback ke /s2000/ -> /s1600/ jika gagal)
     for idx, img_url in enumerate(image_urls, 1):
         try:
             caption_img = f"📸 *{clean_sku}* ({idx}/{total})\n{post_title}" if idx == 1 else f"📸 *{clean_sku}* ({idx}/{total})"
-            payload_file = {
-                "chatId": chat_id,
-                "urlFile": img_url,
-                "fileName": f"{clean_sku}_{idx}.jpg",
-                "caption": caption_img[:1024]
-            }
-            res = requests.post(url_file, json=payload_file, timeout=25)
-            if res.status_code == 200:
-                try:
-                    id_img = res.json().get("idMessage")
-                    if id_img:
-                        register_sent_message_id(id_img)
-                except Exception:
-                    pass
-                success_count += 1
-                print(f"   📷 WA Foto [{idx}/{total}] terkirim ke {chat_id}")
-            else:
-                print(f"   ⚠️ WA Foto [{idx}/{total}] gagal (Status {res.status_code}): {res.text}")
+            high_res_url = normalize_blogger_image_url(img_url, original_res=True) or img_url
+            candidate_urls = [high_res_url]
+            if '/s0/' in high_res_url:
+                candidate_urls.append(high_res_url.replace('/s0/', '/s2000/'))
+                candidate_urls.append(high_res_url.replace('/s0/', '/s1600/'))
+            elif high_res_url.endswith('=s0'):
+                candidate_urls.append(high_res_url[:-3] + '=s2000')
+                candidate_urls.append(high_res_url[:-3] + '=s1600')
+
+            sent_this_img = False
+            for cand_url in candidate_urls:
+                payload_file = {
+                    "chatId": chat_id,
+                    "urlFile": cand_url,
+                    "fileName": f"{clean_sku}_{idx}.jpg",
+                    "caption": caption_img[:1024]
+                }
+                res = requests.post(url_file, json=payload_file, timeout=30)
+                if res.status_code == 200:
+                    try:
+                        id_img = res.json().get("idMessage")
+                        if id_img:
+                            register_sent_message_id(id_img)
+                    except Exception:
+                        pass
+                    success_count += 1
+                    sent_this_img = True
+                    print(f"   📷 WA Foto [{idx}/{total}] terkirim ke {chat_id}")
+                    break
+                else:
+                    print(f"   ⚠️ WA Foto [{idx}/{total}] gagal pada {cand_url[:60]}... (Status {res.status_code}): {res.text[:150]}")
+            if not sent_this_img:
+                print(f"   ❌ WA Foto [{idx}/{total}] gagal terkirim dari seluruh kandidat resolusi.")
             time.sleep(0.5)
         except Exception as e:
             print(f"   ⚠️ Error kirim foto [{idx}/{total}] ke WA: {e}")
@@ -3729,12 +3748,16 @@ def download_all_images_from_blogspot(sku, output_dir=None, post=None, save_to_d
         filename = f"{clean_sku}_{idx}.jpg"
         filepath = os.path.join(output_dir, filename)
 
-        # Kandidat resolusi URL untuk keandalan download
+        # Kandidat resolusi URL untuk keandalan download (prioritas original /s0/ -> /s2000/ -> /s1600/)
         candidates = [url]
-        if '/s1600/' in url:
-            candidates.append(url.replace('/s1600/', '/s0/'))
-        elif '/s0/' in url:
+        if '/s0/' in url:
+            candidates.append(url.replace('/s0/', '/s2000/'))
             candidates.append(url.replace('/s0/', '/s1600/'))
+        elif url.endswith('=s0'):
+            candidates.append(url[:-3] + '=s2000')
+            candidates.append(url[:-3] + '=s1600')
+        elif '/s1600/' in url:
+            candidates.append(url.replace('/s1600/', '/s0/'))
 
         download_success = False
         for cand_url in candidates:

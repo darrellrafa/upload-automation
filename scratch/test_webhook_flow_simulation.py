@@ -1332,5 +1332,34 @@ class TestWebhookFlowSimulation(unittest.TestCase):
         sent_urls = mock_kirim_foto.call_args[0][1]
         self.assertEqual(len(sent_urls), 2)
 
+    def test_blogger_image_url_original_high_res_normalization(self):
+        """Pastikan fitur FOTO menormalisasi semua varian URL Blogger ke resolusi asli (/s0/ atau =s0)."""
+        u_b_small = "https://blogger.googleusercontent.com/img/b/R29vZ2xl/ABC123/s320/JAM00959.jpg"
+        u_b_wh = "https://blogger.googleusercontent.com/img/b/R29vZ2xl/ABC123/w640-h640/JAM01608.jpg"
+        u_b_2000 = "https://blogger.googleusercontent.com/img/b/R29vZ2xl/ABC123/s2000/JAM00959.jpg"
+        u_a_rw = "https://blogger.googleusercontent.com/img/a/AVvXsEiXYZ=s640-rw"
+        u_a_plain = "https://blogger.googleusercontent.com/img/a/AVvXsEiXYZ"
+
+        self.assertEqual(
+            flask_app.normalize_blogger_image_url(u_b_small, original_res=True),
+            "https://blogger.googleusercontent.com/img/b/R29vZ2xl/ABC123/s0/JAM00959.jpg",
+        )
+        self.assertEqual(
+            flask_app.normalize_blogger_image_url(u_b_wh, original_res=True),
+            "https://blogger.googleusercontent.com/img/b/R29vZ2xl/ABC123/s0/JAM01608.jpg",
+        )
+        self.assertEqual(
+            flask_app.normalize_blogger_image_url(u_b_2000, original_res=True),
+            "https://blogger.googleusercontent.com/img/b/R29vZ2xl/ABC123/s0/JAM00959.jpg",
+        )
+        self.assertEqual(
+            flask_app.normalize_blogger_image_url(u_a_rw, original_res=True),
+            "https://blogger.googleusercontent.com/img/a/AVvXsEiXYZ=s0",
+        )
+        self.assertEqual(
+            flask_app.normalize_blogger_image_url(u_a_plain, original_res=True),
+            "https://blogger.googleusercontent.com/img/a/AVvXsEiXYZ=s0",
+        )
+
 if __name__ == "__main__":
     unittest.main()
