@@ -3656,11 +3656,12 @@ def update_blogger_repost(service, post):
         print(f"⚠️ Error update Blogger repost: {e}")
         return {"status": "error", "message": str(e), "is_consign_ps": False, "is_consign_po": False}
 
-def download_all_images_from_blogspot(sku, output_dir=None, post=None):
+def download_all_images_from_blogspot(sku, output_dir=None, post=None, save_to_disk=False):
     """
-    Mendownload semua gambar produk dari postingan Blogspot berdasarkan SKU/Kode produk.
-    Menyimpan file ke output_dir (default: 'downloaded_images/<clean_sku>').
-    Mengembalikan dict berisi status, daftar path file lokal, dan daftar URL gambar.
+    Mengambil seluruh URL gambar produk dari postingan Blogspot berdasarkan SKU/Kode produk.
+    Secara default (save_to_disk=False) TIDAK menyimpan file ke disk agar tidak memenuhi storage server
+    (WhatsApp dikirim langsung via sendFileByUrl). Set save_to_disk=True (misal via CLI lokal) untuk
+    menyimpan file ke output_dir (default: 'downloaded_images/<clean_sku>').
     """
     if not sku:
         return {"status": "error", "message": "SKU tidak boleh kosong", "sku": "", "image_urls": [], "downloaded_files": []}
@@ -3691,6 +3692,22 @@ def download_all_images_from_blogspot(sku, output_dir=None, post=None):
             "message": f"Tidak ditemukan gambar pada postingan '{post_title}'.",
             "image_urls": [],
             "downloaded_files": []
+        }
+
+    # Mode hemat storage (Opsi 1): langsung kembalikan image_urls tanpa menulis file ke disk server
+    if not save_to_disk and not output_dir:
+        print(f"📸 Ditemukan {len(image_urls)} URL foto untuk SKU '{sku}' (mode URL langsung, tanpa simpan ke disk).")
+        return {
+            "status": "success",
+            "sku": sku,
+            "post_title": post_title,
+            "publish_date": publish_date,
+            "total_images": len(image_urls),
+            "total_downloaded": 0,
+            "image_urls": image_urls,
+            "downloaded_files": [],
+            "output_dir": "",
+            "post": post
         }
 
     clean_sku = re.sub(r'[^\w\-]', '_', clean_sku_string(sku))
@@ -5468,8 +5485,8 @@ def wa_webhook():
             sku = foto_cmd["code"]
             print(f"📸 Menerima Perintah FOTO untuk SKU: '{sku}' dari: {sender_name}")
 
-            # Eksekusi fungsi download semua image produk dari Blogspot
-            result = download_all_images_from_blogspot(sku)
+            # Ambil daftar URL foto langsung dari Blogspot tanpa menyimpan file ke disk PythonAnywhere
+            result = download_all_images_from_blogspot(sku, save_to_disk=False)
 
             if result.get("status") == "not_found":
                 pesan_err = (
@@ -5494,10 +5511,10 @@ def wa_webhook():
                 kirim_balasan_wa(chat_id, pesan_err.strip())
                 return jsonify(result), 200
 
-            # Kirim semua foto ke WhatsApp
+            # Kirim semua foto ke WhatsApp langsung via URL (sendFileByUrl)
             image_urls = result.get("image_urls", [])
             post_title = result.get("post_title", "")
-            kirim_semua_foto_wa(chat_id, image_urls, sku, post_title=post_title)
+            sent_count = kirim_semua_foto_wa(chat_id, image_urls, sku, post_title=post_title)
 
             return jsonify({
                 "status": "success",
@@ -5505,8 +5522,8 @@ def wa_webhook():
                 "sku": sku,
                 "post_title": post_title,
                 "total_images": len(image_urls),
-                "total_downloaded": result.get("total_downloaded", 0),
-                "output_dir": result.get("output_dir", "")
+                "total_sent": sent_count,
+                "total_downloaded": result.get("total_downloaded", 0)
             }), 200
 
         # ======================================================================
@@ -5606,7 +5623,7 @@ def api_download_photos():
     sku = request.args.get("sku") or (request.get_json(silent=True) or {}).get("sku")
     if not sku:
         return jsonify({"status": "error", "message": "Parameter 'sku' wajib disertakan"}), 400
-    res = download_all_images_from_blogspot(sku)
+    res = download_all_images_from_blogspot(sku, save_to_disk=False)
 
     # Sanitasi output publik: hapus path filesystem internal (output_dir, downloaded_files) & raw Blogger post
     safe_res = {
@@ -5627,7 +5644,7 @@ if __name__ == "__main__":
     if len(sys.argv) > 1 and sys.argv[1].lower() in ("foto", "download", "--download"):
         if len(sys.argv) > 2:
             target_sku = sys.argv[2]
-            res = download_all_images_from_blogspot(target_sku)
+            res = download_all_images_from_blogspot(target_sku, save_to_disk=True)
             print("Hasil:", res)
         else:
             print("Penggunaan CLI: python3 flask_app.py foto <SKU>")

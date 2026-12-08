@@ -1283,5 +1283,54 @@ class TestWebhookFlowSimulation(unittest.TestCase):
         self.assertEqual(repost_targets, [reprice_group])
         self.assertIn("LAPORAN REPOST IDWX", mock_kirim_wa.call_args_list[0][0][1])
 
+    @patch("flask_app.safe_download_bytes")
+    @patch("flask_app.os.makedirs")
+    @patch(
+        "flask_app.extract_all_images_from_post",
+        return_value=[
+            "https://blogger.googleusercontent.com/img/b/R29vZ2xl/s1600/watch1.jpg",
+            "https://blogger.googleusercontent.com/img/b/R29vZ2xl/s1600/watch2.jpg",
+        ],
+    )
+    @patch("flask_app.find_blogger_post_by_code")
+    @patch("flask_app.get_blogger_service")
+    @patch("flask_app.kirim_semua_foto_wa", return_value=2)
+    def test_foto_command_uses_direct_urls_without_saving_to_disk(
+        self, mock_kirim_foto, mock_blog_svc, mock_find_post, mock_extract_imgs, mock_makedirs, mock_dl_bytes
+    ):
+        """Opsi 1: Perintah WA 'FOTO [SKU]' harus langsung kirim image_urls tanpa menulis file ke disk server."""
+        mock_blog_svc.return_value = MagicMock()
+        mock_find_post.return_value = {
+            "id": "post-foto-1",
+            "title": "[FOR SALE] ROLEX DATEJUST 41MM (2025)",
+            "published": "2026-12-08T10:00:00+07:00",
+            "content": (
+                '<img src="https://blogger.googleusercontent.com/img/b/R29vZ2xl/s1600/watch1.jpg" />'
+                '<img src="https://blogger.googleusercontent.com/img/b/R29vZ2xl/s1600/watch2.jpg" />'
+            ),
+        }
+
+        flask_app.request.get_json = MagicMock(return_value={
+            "typeWebhook": "incomingMessageReceived",
+            "idMessage": "msg-foto-001",
+            "senderData": {"chatId": "test-group@g.us", "senderName": "Staff"},
+            "messageData": {"typeMessage": "textMessage", "textMessageData": {"textMessage": "FOTO 2034349"}}
+        })
+
+        res, code = wa_webhook()
+        self.assertEqual(code, 200)
+        self.assertEqual(res.get("status"), "success")
+        self.assertEqual(res.get("command"), "DOWNLOAD_FOTO")
+        self.assertEqual(res.get("total_images"), 2)
+        self.assertEqual(res.get("total_downloaded"), 0)
+        self.assertEqual(res.get("total_sent"), 2)
+
+        # Pastikan TIDAK ada direktori dibuat dan TIDAK ada unduhan byte ke disk
+        mock_makedirs.assert_not_called()
+        mock_dl_bytes.assert_not_called()
+        mock_kirim_foto.assert_called_once()
+        sent_urls = mock_kirim_foto.call_args[0][1]
+        self.assertEqual(len(sent_urls), 2)
+
 if __name__ == "__main__":
     unittest.main()
