@@ -272,15 +272,42 @@ GRAPHQL_URL = f"https://{SHOPIFY_STORE_NAME}.myshopify.com/admin/api/{API_VERSIO
 SHOPIFY_UPLOAD_ENDPOINT = f"https://{SHOPIFY_STORE_NAME}.myshopify.com/admin/api/{API_VERSION}/products.json"
 
 
-def get_target_location(target_location_name):
+PRIMARY_STORE_LOCATION_NAME = os.getenv("SHOPIFY_PRIMARY_LOCATION_NAME", "DUALTIME").strip() or "DUALTIME"
+PRIMARY_STORE_LOCATION_FALLBACKS = ("DUALTIME", "DUALTIME - BLOK M PLAZA")
+
+
+def get_target_location(target_location_name, fallback_names=None):
     ensure_shopify_token()
     url = f"https://{SHOPIFY_STORE_NAME}.myshopify.com/admin/api/{API_VERSION}/locations.json"
+    candidates = []
+    for name in (target_location_name, *(fallback_names or ())):
+        if name and str(name).strip():
+            norm = str(name).strip().upper()
+            if norm not in candidates:
+                candidates.append(norm)
     try:
         res = requests.get(url, headers=HEADERS_SHOPIFY, timeout=30)
         if res.status_code == 200:
-            for loc in res.json().get('locations', []):
-                if loc.get('name') == target_location_name:
-                    return loc['id']
+            locations = res.json().get('locations', [])
+            active_locations = [loc for loc in locations if loc.get('active', True)]
+            search_pool = active_locations or locations
+
+            # 1. Pencocokan persis (case-insensitive)
+            for cand in candidates:
+                for loc in search_pool:
+                    if (loc.get('name') or '').strip().upper() == cand:
+                        return loc['id']
+
+            # 2. Fallback pencocokan prefix (misal 'DUALTIME' cocok dengan 'DUALTIME - ...' atau sebaliknya)
+            for cand in candidates:
+                for loc in search_pool:
+                    loc_upper = (loc.get('name') or '').strip().upper()
+                    if loc_upper and (loc_upper.startswith(cand) or cand.startswith(loc_upper)):
+                        print(f"ℹ️ Lokasi Shopify '{target_location_name}' dicocokkan via fallback ke '{loc.get('name')}' (ID: {loc['id']})")
+                        return loc['id']
+
+            avail_names = [loc.get('name') for loc in search_pool]
+            print(f"⚠️ Lokasi Shopify '{target_location_name}' tidak ditemukan! Lokasi tersedia: {avail_names}")
     except Exception as e:
         print(f"⚠️ Error get_target_location({target_location_name}): {e}")
     return None
@@ -435,7 +462,7 @@ def prepare_image_payloads(raw_image_urls, clean_title):
     return image_payloads, alt_text_rapi
 
 # Variabel Global Database Shopify
-LOCATION_ID_BLOK_M = get_target_location("DUALTIME - BLOK M PLAZA")
+LOCATION_ID_BLOK_M = get_target_location(PRIMARY_STORE_LOCATION_NAME, fallback_names=PRIMARY_STORE_LOCATION_FALLBACKS)
 LOCATION_ID_OWNER = get_target_location("OWNER (S)")
 CATEGORY_ID = get_category_id()
 EXISTING_SKUS, EXISTING_HANDLES = get_existing_data()
@@ -444,7 +471,7 @@ LAST_SYNC_DATE = datetime.now(WIB).strftime("%Y-%m-%d")
 def ensure_shopify_metadata(force_resync=False):
     global LOCATION_ID_BLOK_M, LOCATION_ID_OWNER, CATEGORY_ID, EXISTING_SKUS, EXISTING_HANDLES
     if not LOCATION_ID_BLOK_M:
-        LOCATION_ID_BLOK_M = get_target_location("DUALTIME - BLOK M PLAZA")
+        LOCATION_ID_BLOK_M = get_target_location(PRIMARY_STORE_LOCATION_NAME, fallback_names=PRIMARY_STORE_LOCATION_FALLBACKS)
     if not LOCATION_ID_OWNER:
         LOCATION_ID_OWNER = get_target_location("OWNER (S)")
     if not CATEGORY_ID:
@@ -1177,8 +1204,15 @@ def process_photo_studio(blogger_service, urls):
                     pub_inputs = [{"publicationId": edge['node']['id']} for edge in res_pubs.json().get('data', {}).get('publications', {}).get('edges', [])]
                     if pub_inputs: requests.post(GRAPHQL_URL, headers=HEADERS_SHOPIFY, json={"query": "mutation publishablePublish($id: ID!, $input: [PublicationInput!]!) { publishablePublish(id: $id, input: $input) { userErrors { message } } }", "variables": {"id": graphql_product_id, "input": pub_inputs}}, timeout=30)
 
+                ensure_shopify_metadata()
                 if LOCATION_ID_BLOK_M:
-                    requests.post(f"https://{SHOPIFY_STORE_NAME}.myshopify.com/admin/api/{API_VERSION}/inventory_levels/set.json", headers=HEADERS_SHOPIFY, json={"location_id": LOCATION_ID_BLOK_M, "inventory_item_id": prod_data['variants'][0]['inventory_item_id'], "available": 1}, timeout=30)
+                    inv_res = requests.post(f"https://{SHOPIFY_STORE_NAME}.myshopify.com/admin/api/{API_VERSION}/inventory_levels/set.json", headers=HEADERS_SHOPIFY, json={"location_id": LOCATION_ID_BLOK_M, "inventory_item_id": prod_data['variants'][0]['inventory_item_id'], "available": 1}, timeout=30)
+                    if inv_res.status_code == 200:
+                        print(f"   📦 Stok disetel ke 1 untuk {PRIMARY_STORE_LOCATION_NAME}.")
+                    else:
+                        print(f"   ⚠️ Gagal set stok ke 1 (HTTP {inv_res.status_code}): {inv_res.text[:150]}")
+                else:
+                    print(f"   ⚠️ LOCATION_ID_BLOK_M kosong! Stok tidak dapat disetel ke 1.")
 
                 # POST KE GOOGLE SHEETS VIA WEBHOOK
                 now = datetime.now(WIB)
