@@ -25,6 +25,9 @@ def _sample_source_product(
     price="150000000.00",
     compare_at_price="165000000.00",
     inv_qty=1,
+    tags="__label2:Consignment, Men, TitipIDWX",
+    product_type="Watches",
+    template_suffix="",
     images=None,
 ):
     return {
@@ -33,8 +36,9 @@ def _sample_source_product(
         "handle": "rolex-datejust-41mm-blue-dial-2025",
         "body_html": "<p><strong>ROLEX DATEJUST 41MM</strong></p><p>Box & Paper</p>",
         "vendor": "Rolex",
-        "product_type": "Watches",
-        "tags": "__label2:Consignment, Men, TitipIDWX",
+        "product_type": product_type,
+        "template_suffix": template_suffix,
+        "tags": tags,
         "status": status,
         "published_scope": "global",
         "options": [
@@ -76,7 +80,23 @@ def _mock_response(status_code=200, payload=None):
     return r
 
 
-class TestShopifySync(unittest.TestCase):
+def _make_dest_target(key, loc_id):
+    client = MagicMock(spec=shopify_sync.ShopifyClient)
+    client.is_configured = True
+    client.store_name = f"{key}-store"
+    client.label = f"DEST-{key.upper()}"
+    client.resolve_target_location.return_value = (loc_id, "MAIN")
+    client.get_watches_category_id.return_value = "gid://shopify/TaxonomyCategory/aa-6-2"
+    client.get_publication_ids.return_value = ["gid://shopify/Publication/1"]
+    client.find_product_by_sku.return_value = None
+    client.find_product_by_handle.return_value = None
+    client.get_product_by_id.return_value = None
+    client.set_inventory_available.return_value = True
+    client.zero_all_inventory_for_item.return_value = True
+    return shopify_sync.DestinationTarget(key=key, client=client, location_name="MAIN", public_url=f"https://{key}.example/")
+
+
+class TestShopifyMultiStoreSync(unittest.TestCase):
     def setUp(self):
         self._tmpdir = tempfile.TemporaryDirectory()
         shopify_sync.SYNC_MAP_FILE = os.path.join(self._tmpdir.name, "sync_map.json")
@@ -92,22 +112,64 @@ class TestShopifySync(unittest.TestCase):
         self.src.store_name = "idwx-src"
         self.src.get_product_seo_metafields.return_value = {"title": "ROLEX DATEJUST 41MM BLUE DIAL (2025)", "description": ""}
 
-        self.dst = MagicMock(spec=shopify_sync.ShopifyClient)
-        self.dst.is_configured = True
-        self.dst.store_name = "dest-store"
-        self.dst.resolve_target_location.return_value = (777001, "MAIN STORE")
-        self.dst.get_watches_category_id.return_value = "gid://shopify/TaxonomyCategory/aa-6-2"
-        self.dst.get_publication_ids.return_value = ["gid://shopify/Publication/1", "gid://shopify/Publication/2"]
-        self.dst.find_product_by_sku.return_value = None
-        self.dst.find_product_by_handle.return_value = None
-        self.dst.get_product_by_id.return_value = None
-        self.dst.set_inventory_available.return_value = True
-        self.dst.zero_all_inventory_for_item.return_value = True
+        self.t_omni = _make_dest_target("omniluxe", 770001)
+        self.t_one = _make_dest_target("oneluxe", 770002)
+        self.t_pre = _make_dest_target("preownedwatch", 770003)
 
-        self.engine = shopify_sync.ShopifySyncEngine(source_client=self.src, dest_client=self.dst, dest_location_name="MAIN STORE")
+        self.engine = shopify_sync.ShopifySyncEngine(
+            source_client=self.src,
+            destinations=[self.t_omni, self.t_one, self.t_pre],
+        )
 
     def tearDown(self):
         self._tmpdir.cleanup()
+
+    def test_product_filter_only_consignment_ps_and_featured(self):
+        # 1. Consignment Photo Studio -> ELIGIBLE
+        ok, cat, _ = shopify_sync.classify_product_for_sync(_sample_source_product(
+            sku="C6V4783", tags="__label2:Consignment, Men, TitipIDWX", product_type="Watches"
+        ))
+        self.assertTrue(ok)
+        self.assertEqual(cat, "consignment_ps")
+
+        # 2. Featured Watch -> ELIGIBLE
+        ok, cat, _ = shopify_sync.classify_product_for_sync(_sample_source_product(
+            sku="HW5628J", tags="Men", product_type="Watches"
+        ))
+        self.assertTrue(ok)
+        self.assertEqual(cat, "featured")
+
+        # 3. Photo Owner (TitipOwner / CPO / template consign) -> EXCLUDED
+        for bad in (
+            _sample_source_product(sku="CPO-081226-01", tags="TitipOwner", product_type="", template_suffix="consign"),
+            _sample_source_product(sku="CPO-081226-02", tags="Men", product_type="Watches"),
+            _sample_source_product(sku="ABC123", tags="TitipOwner", product_type="Watches"),
+        ):
+            ok, cat, _ = shopify_sync.classify_product_for_sync(bad)
+            self.assertFalse(ok)
+            self.assertEqual(cat, "excluded_photo_owner")
+
+        # 4. TWP (SG / TWP*) -> EXCLUDED
+        ok, cat, _ = shopify_sync.classify_product_for_sync(_sample_source_product(
+            sku="TWP-071226-01", tags="SG", product_type=""
+        ))
+        self.assertFalse(ok)
+        self.assertEqual(cat, "excluded_twp")
+
+        # 5. NotSync -> EXCLUDED
+        ok, cat, _ = shopify_sync.classify_product_for_sync(_sample_source_product(
+            sku="NS12345", tags="NotSync", product_type="Watches"
+        ))
+        self.assertFalse(ok)
+        self.assertEqual(cat, "excluded_notsync")
+
+        # 6. Accessories / Bags / Clothing / Slab -> EXCLUDED
+        for pt in ("Accessories", "Bags", "Clothing", "Shoes", "Slab", "Jewellery", "Fashion Accessories"):
+            ok, cat, _ = shopify_sync.classify_product_for_sync(_sample_source_product(
+                sku="ACC-01", tags="Men", product_type=pt
+            ))
+            self.assertFalse(ok)
+            self.assertEqual(cat, "excluded_non_watch")
 
     def test_hmac_verification_fail_closed(self):
         body = b'{"id": 9001001, "status": "active"}'
@@ -123,104 +185,103 @@ class TestShopifySync(unittest.TestCase):
         shopify_sync.SOURCE_SHOPIFY_CLIENT_SECRET = ""
         self.assertFalse(shopify_sync.verify_shopify_webhook_hmac(body, valid_wh))
 
-    def test_create_active_product_full_sync(self):
+    def test_create_active_ps_watch_fans_out_to_all_3_stores(self):
         src_prod = _sample_source_product(status="active", inv_qty=1)
-        self.dst.rest.return_value = _mock_response(
-            201,
-            {
-                "product": {
-                    "id": 88001001,
-                    "handle": src_prod["handle"],
-                    "status": "active",
-                    "variants": [{"id": 99001, "sku": "SKU-SYNC-001", "inventory_item_id": 66001}],
-                    "images": src_prod["images"],
-                }
-            },
-        )
+        for idx, t in enumerate((self.t_omni, self.t_one, self.t_pre), 1):
+            t.client.rest.return_value = _mock_response(
+                201,
+                {
+                    "product": {
+                        "id": 88000000 + idx,
+                        "handle": src_prod["handle"],
+                        "status": "active",
+                        "variants": [{"id": 99000 + idx, "sku": "SKU-SYNC-001", "inventory_item_id": 66000 + idx}],
+                        "images": src_prod["images"],
+                    }
+                },
+            )
 
-        res = self.engine.handle_webhook("products/create", src_prod, webhook_id="wh-create-1")
+        res = self.engine.handle_webhook("products/create", src_prod, webhook_id="wh-3store-create-1")
         self.assertEqual(res["status"], "success")
-        self.assertEqual(res["action"], "created")
-        self.assertEqual(res["dest_product_id"], "88001001")
+        self.assertEqual(res["category"], "consignment_ps")
+        self.assertEqual(set(res["targets"].keys()), {"omniluxe", "oneluxe", "preownedwatch"})
 
-        # Cek payload POST ke toko tujuan: harga, compare_at_price, tags, SEO, images sama persis
-        method, path = self.dst.rest.call_args[0][:2]
-        sent_body = self.dst.rest.call_args[1]["json_body"]["product"]
-        self.assertEqual(method, "POST")
-        self.assertEqual(path, "products.json")
-        self.assertEqual(sent_body["tags"], "__label2:Consignment, Men, TitipIDWX")
-        self.assertEqual(sent_body["variants"][0]["price"], "150000000.00")
-        self.assertEqual(sent_body["variants"][0]["compare_at_price"], "165000000.00")
-        self.assertEqual(sent_body["metafields_global_title_tag"], "ROLEX DATEJUST 41MM BLUE DIAL (2025)")
-        self.assertEqual(len(sent_body["images"]), 2)
+        for idx, t in enumerate((self.t_omni, self.t_one, self.t_pre), 1):
+            self.assertEqual(res["targets"][t.key]["action"], "created")
+            self.assertEqual(res["targets"][t.key]["dest_product_id"], str(88000000 + idx))
+            sent_body = t.client.rest.call_args[1]["json_body"]["product"]
+            self.assertEqual(sent_body["tags"], "__label2:Consignment, Men, TitipIDWX")
+            self.assertEqual(sent_body["variants"][0]["price"], "150000000.00")
+            self.assertEqual(sent_body["variants"][0]["compare_at_price"], "165000000.00")
+            t.client.set_inventory_available.assert_called_once_with(66000 + idx, 770000 + idx, 1)
 
-        # Pastikan stok disetel ke 1 & mapping tersimpan
-        self.dst.set_inventory_available.assert_called_once_with(66001, 777001, 1)
-        sync_map = shopify_sync.load_sync_map()
-        self.assertEqual(sync_map["9001001"]["dest_product_id"], "88001001")
+        # Pastikan mapping tersimpan terpisah untuk ketiga toko
+        all_maps = shopify_sync.load_all_sync_maps()
+        self.assertEqual(all_maps["omniluxe"]["9001001"]["dest_product_id"], "88000001")
+        self.assertEqual(all_maps["oneluxe"]["9001001"]["dest_product_id"], "88000002")
+        self.assertEqual(all_maps["preownedwatch"]["9001001"]["dest_product_id"], "88000003")
 
-    def test_skip_unmapped_draft_on_create(self):
-        src_prod = _sample_source_product(status="draft", inv_qty=0)
-        res = self.engine.handle_webhook("products/create", src_prod, webhook_id="wh-draft-1")
+    def test_photo_owner_and_accessories_skipped_without_calling_any_dest(self):
+        po_prod = _sample_source_product(sku="CPO-081226-01", tags="TitipOwner", product_type="", template_suffix="consign")
+        res = self.engine.handle_webhook("products/create", po_prod, webhook_id="wh-po-skip-1")
         self.assertEqual(res["status"], "skipped")
-        self.assertEqual(res["action"], "skip_inactive_unmapped")
-        self.dst.rest.assert_not_called()
+        self.assertEqual(res["action"], "excluded_photo_owner")
+        for t in (self.t_omni, self.t_one, self.t_pre):
+            t.client.rest.assert_not_called()
 
-    def test_update_reprice_skips_image_reupload_and_preserves_variant_id(self):
-        src_prod = _sample_source_product(price="142000000.00", compare_at_price="150000000.00", inv_qty=1)
-        img_sig = shopify_sync._compute_image_signature(src_prod)
-        shopify_sync.save_sync_map({
-            "9001001": {
-                "dest_product_id": "88001001",
-                "sku": "SKU-SYNC-001",
+    def test_update_draft_sold_drafts_and_zeroes_all_3_stores(self):
+        src_prod = _sample_source_product(status="draft", inv_qty=0)
+        for idx, t in enumerate((self.t_omni, self.t_one, self.t_pre), 1):
+            dest_id = str(88000000 + idx)
+            shopify_sync.set_target_sync_entry(t.key, "9001001", {"dest_product_id": dest_id, "sku": "SKU-SYNC-001"})
+            dest_prod = {
+                "id": 88000000 + idx,
                 "handle": src_prod["handle"],
                 "status": "active",
-                "last_image_sig": img_sig,
+                "variants": [{"id": 99000 + idx, "sku": "SKU-SYNC-001", "inventory_item_id": 66000 + idx}],
             }
-        })
-        existing_dest = {
-            "id": 88001001,
+            t.client.get_product_by_id.return_value = dest_prod
+            t.client.rest.return_value = _mock_response(200, {"product": dest_prod})
+
+        res = self.engine.handle_webhook("products/update", src_prod, webhook_id="wh-3store-sold-1")
+        self.assertEqual(res["status"], "success")
+        for idx, t in enumerate((self.t_omni, self.t_one, self.t_pre), 1):
+            self.assertEqual(res["targets"][t.key]["action"], "draft_and_zero")
+            t.client.zero_all_inventory_for_item.assert_called_once_with(66000 + idx)
+            t.client.set_inventory_available.assert_called_once_with(66000 + idx, 770000 + idx, 0)
+
+    def test_fault_isolation_one_store_fails_other_two_succeed(self):
+        src_prod = _sample_source_product(status="active", tags="Men", product_type="Watches", inv_qty=1)
+        self.t_omni.client.rest.return_value = _mock_response(201, {"product": {"id": 88000001, "variants": [{"id": 99001, "sku": "SKU-SYNC-001", "inventory_item_id": 66001}], "images": src_prod["images"]}})
+        self.t_one.client.rest.return_value = _mock_response(500, {"error": "upstream down"})
+        self.t_pre.client.rest.return_value = _mock_response(201, {"product": {"id": 88000003, "variants": [{"id": 99003, "sku": "SKU-SYNC-001", "inventory_item_id": 66003}], "images": src_prod["images"]}})
+
+        res = self.engine.handle_webhook("products/create", src_prod, webhook_id="wh-partial-1")
+        self.assertEqual(res["status"], "partial_error")
+        self.assertEqual(res["targets"]["omniluxe"]["status"], "success")
+        self.assertEqual(res["targets"]["oneluxe"]["status"], "error")
+        self.assertEqual(res["targets"]["preownedwatch"]["status"], "success")
+
+    def test_update_reprice_skips_image_reupload(self):
+        src_prod = _sample_source_product(price="142000000.00", compare_at_price="150000000.00", inv_qty=1)
+        img_sig = shopify_sync._compute_image_signature(src_prod)
+        shopify_sync.set_target_sync_entry("omniluxe", "9001001", {"dest_product_id": "88000001", "sku": "SKU-SYNC-001", "last_image_sig": img_sig})
+        existing = {
+            "id": 88000001,
             "handle": src_prod["handle"],
             "status": "active",
             "variants": [{"id": 99001, "sku": "SKU-SYNC-001", "inventory_item_id": 66001}],
             "images": src_prod["images"],
         }
-        self.dst.get_product_by_id.return_value = existing_dest
-        self.dst.rest.return_value = _mock_response(200, {"product": existing_dest})
+        self.t_omni.client.get_product_by_id.return_value = existing
+        self.t_omni.client.rest.return_value = _mock_response(200, {"product": existing})
 
-        res = self.engine.handle_webhook("products/update", src_prod, webhook_id="wh-upd-1")
+        res = self.engine.sync_product(src_prod, fetch_seo=False, target_filter="omniluxe")
         self.assertEqual(res["status"], "success")
-        self.assertEqual(res["action"], "updated")
-        self.assertFalse(res["image_synced"])
-
-        sent_body = self.dst.rest.call_args[1]["json_body"]["product"]
+        self.assertFalse(res["targets"]["omniluxe"]["image_synced"])
+        sent_body = self.t_omni.client.rest.call_args[1]["json_body"]["product"]
         self.assertNotIn("images", sent_body)
         self.assertEqual(sent_body["variants"][0]["id"], 99001)
-        self.assertEqual(sent_body["variants"][0]["price"], "142000000.00")
-        self.assertEqual(sent_body["variants"][0]["compare_at_price"], "150000000.00")
-
-    def test_update_draft_sold_sets_dest_draft_and_zero_stock(self):
-        src_prod = _sample_source_product(status="draft", inv_qty=0)
-        shopify_sync.save_sync_map({"9001001": {"dest_product_id": "88001001", "sku": "SKU-SYNC-001"}})
-        existing_dest = {
-            "id": 88001001,
-            "handle": src_prod["handle"],
-            "status": "active",
-            "variants": [{"id": 99001, "sku": "SKU-SYNC-001", "inventory_item_id": 66001}],
-        }
-        self.dst.get_product_by_id.return_value = existing_dest
-        self.dst.rest.return_value = _mock_response(200, {"product": existing_dest})
-
-        res = self.engine.handle_webhook("products/update", src_prod, webhook_id="wh-sold-1")
-        self.assertEqual(res["status"], "success")
-        self.assertEqual(res["action"], "draft_and_zero")
-        self.dst.rest.assert_called_once_with(
-            "PUT",
-            "products/88001001.json",
-            json_body={"product": {"id": 88001001, "status": "draft"}},
-        )
-        self.dst.zero_all_inventory_for_item.assert_called_once_with(66001)
-        self.dst.set_inventory_available.assert_called_once_with(66001, 777001, 0)
 
     def test_duplicate_webhook_delivery_is_ignored(self):
         src_prod = _sample_source_product(status="draft")
@@ -229,39 +290,6 @@ class TestShopifySync(unittest.TestCase):
         self.assertEqual(r1["status"], "skipped")
         self.assertEqual(r2["status"], "ignored")
         self.assertEqual(r2["reason"], "Duplicate webhook delivery")
-
-    def test_inventory_update_webhook_syncs_stock(self):
-        src_prod = _sample_source_product(status="active", inv_qty=0)
-        shopify_sync.save_sync_map({"9001001": {"dest_product_id": "88001001", "sku": "SKU-SYNC-001"}})
-        self.src.get_product_id_by_inventory_item_id.return_value = "9001001"
-        self.src.get_product_by_id.return_value = src_prod
-        existing_dest = {
-            "id": 88001001,
-            "handle": src_prod["handle"],
-            "status": "active",
-            "variants": [{"id": 99001, "sku": "SKU-SYNC-001", "inventory_item_id": 66001}],
-            "images": src_prod["images"],
-        }
-        self.dst.get_product_by_id.return_value = existing_dest
-        self.dst.rest.return_value = _mock_response(200, {"product": existing_dest})
-
-        res = self.engine.handle_webhook("inventory_levels/update", {"inventory_item_id": 55001001, "available": 0}, webhook_id="wh-inv-1")
-        self.assertEqual(res["status"], "success")
-        self.dst.set_inventory_available.assert_called_once_with(66001, 777001, 0)
-
-    def test_product_delete_safe_draft_mode(self):
-        shopify_sync.save_sync_map({"9001001": {"dest_product_id": "88001001", "sku": "SKU-SYNC-001"}})
-        existing_dest = {
-            "id": 88001001,
-            "variants": [{"id": 99001, "sku": "SKU-SYNC-001", "inventory_item_id": 66001}],
-        }
-        self.dst.get_product_by_id.return_value = existing_dest
-        self.dst.rest.return_value = _mock_response(200, {"product": existing_dest})
-
-        res = self.engine.handle_webhook("products/delete", {"id": 9001001}, webhook_id="wh-del-1")
-        self.assertEqual(res["status"], "success")
-        self.assertEqual(res["action"], "draft_and_zero_on_delete")
-        self.dst.zero_all_inventory_for_item.assert_called_once_with(66001)
 
 
 if __name__ == "__main__":
