@@ -5662,6 +5662,15 @@ def api_download_photos():
         safe_res["message"] = res["message"]
     return jsonify(safe_res), (200 if res.get("status") == "success" else 404)
 
+# ==============================================================================
+# INTEGRASI REAL-TIME SHOPIFY-TO-SHOPIFY SYNC WEBHOOK (/shopify-sync-webhook)
+# ==============================================================================
+try:
+    import shopify_sync as _shopify_sync
+    _shopify_sync.register_flask_routes(app)
+except Exception as _sync_import_err:
+    print(f"⚠️ Modul shopify_sync tidak dapat didaftarkan ke Flask: {_sync_import_err}")
+
 if __name__ == "__main__":
     import sys
     if len(sys.argv) > 1 and sys.argv[1].lower() in ("foto", "download", "--download"):
