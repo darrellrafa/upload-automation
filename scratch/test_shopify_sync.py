@@ -291,6 +291,54 @@ class TestShopifyMultiStoreSync(unittest.TestCase):
         self.assertEqual(r2["status"], "ignored")
         self.assertEqual(r2["reason"], "Duplicate webhook delivery")
 
+    def test_find_product_by_sku_prioritizes_active_and_fails_safe_on_api_error(self):
+        real_client = shopify_sync.ShopifyClient(store_name="dest-test", static_access_token="shpat_dummy", label="DEST-TEST")
+        # 1. Jika ada DRAFT lama dan ACTIVE baru dengan SKU sama -> WAJIB pilih ACTIVE!
+        real_client.graphql = MagicMock(return_value={
+            "data": {
+                "products": {
+                    "edges": [
+                        {"node": {"id": "gid://shopify/Product/111", "status": "DRAFT", "variants": {"edges": [{"node": {"sku": "DUP-SKU"}}]}}},
+                        {"node": {"id": "gid://shopify/Product/222", "status": "ACTIVE", "variants": {"edges": [{"node": {"sku": "DUP-SKU"}}]}}},
+                    ]
+                }
+            }
+        })
+        self.assertEqual(real_client.find_product_by_sku("DUP-SKU"), "222")
+
+        # 2. Fail-safe: jika GraphQL mengembalikan error -> WAJIB raise RuntimeError (jangan return None -> duplikat!)
+        real_client.graphql = MagicMock(return_value={"errors": [{"message": "THROTTLED"}]})
+        with self.assertRaises(RuntimeError):
+            real_client.find_product_by_sku("DUP-SKU")
+
+        # 3. Pastikan sync_product menangkap fail-safe error dan TIDAK pernah POST produk baru
+        self.t_omni.client.find_product_by_sku.side_effect = RuntimeError("API error")
+        res = self.engine.sync_product(_sample_source_product(sku="DUP-SKU"), fetch_seo=False, target_filter="omniluxe")
+        self.assertEqual(res["status"], "error")
+        self.t_omni.client.rest.assert_not_called()
+
+    def test_link_existing_products_read_only_migration_prevents_duplicates(self):
+        src_p1 = _sample_source_product(product_id=9001, sku="EX-001", tags="Men", product_type="Watches")
+        src_p2 = _sample_source_product(product_id=9002, sku="NEW-002", tags="__label2:Consignment, TitipIDWX", product_type="Watches")
+        src_po = _sample_source_product(product_id=9003, sku="CPO-01", tags="TitipOwner", product_type="", template_suffix="consign")
+        self.src.list_all_products.return_value = [src_p1, src_p2, src_po]
+
+        # Toko omniluxe sudah punya EX-001 (ada DRAFT lama id=100 dan ACTIVE baru id=200)
+        self.t_omni.client.list_all_products_any_status.return_value = [
+            {"id": 100, "handle": "old-draft", "status": "draft", "variants": [{"sku": "EX-001"}], "images": []},
+            {"id": 200, "handle": src_p1["handle"], "status": "active", "variants": [{"sku": "EX-001"}], "images": []},
+        ]
+
+        rep = self.engine.link_existing_products(target_filter="omniluxe")
+        self.assertEqual(rep["omniluxe"]["eligible_idwx"], 2)  # src_po dikecualikan
+        self.assertEqual(rep["omniluxe"]["linked_by_sku"], 1)
+        self.assertEqual(rep["omniluxe"]["missing_count"], 1)
+        # 100% READ-ONLY: tidak ada POST/PUT ke toko tujuan!
+        self.t_omni.client.rest.assert_not_called()
+        # Mapping menunjuk ke produk ACTIVE (id=200), bukan DRAFT lama (id=100)
+        entry = shopify_sync.get_target_sync_entry("omniluxe", "9001")
+        self.assertEqual(entry["dest_product_id"], "200")
+
 
 if __name__ == "__main__":
     unittest.main()

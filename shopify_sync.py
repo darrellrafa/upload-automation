@@ -433,31 +433,81 @@ class ShopifyClient:
         return None
 
     def find_product_by_sku(self, sku):
+        """
+        Mencari produk di toko berdasarkan SKU dengan prioritas status:
+        ACTIVE -> DRAFT -> ARCHIVED.
+        Fail-safe: melempar RuntimeError jika query GraphQL gagal agar tidak pernah
+        salah menganggap produk belum ada lalu membuat duplikat.
+        """
         clean_sku = (sku or "").strip()
         if not clean_sku:
             return None
         safe_q = clean_sku.replace('"', '\\"')
-        gql = f'{{ products(first: 5, query: "sku:\\"{safe_q}\\"") {{ edges {{ node {{ id handle status variants(first: 10) {{ edges {{ node {{ id sku inventoryItem {{ id }} }} }} }} }} }} }} }}'
+        gql = f'{{ products(first: 10, query: "sku:\\"{safe_q}\\"") {{ edges {{ node {{ id handle status variants(first: 10) {{ edges {{ node {{ id sku inventoryItem {{ id }} }} }} }} }} }} }} }}'
         data = self.graphql(gql)
-        edges = data.get("data", {}).get("products", {}).get("edges", [])
+        if not isinstance(data, dict) or data.get("errors") or "data" not in data:
+            raise RuntimeError(f"[{self.label}] Gagal cek SKU '{clean_sku}' (fail-safe anti-duplikat): {str(data.get('errors') if isinstance(data, dict) else data)[:200]}")
+
+        edges = (data.get("data") or {}).get("products", {}).get("edges", [])
+        status_rank = {"ACTIVE": 0, "DRAFT": 1, "ARCHIVED": 2}
+        matched = []
         for edge in edges:
             node = edge.get("node") or {}
+            node_status = (node.get("status") or "ARCHIVED").upper()
             for v_edge in node.get("variants", {}).get("edges", []):
                 v_node = v_edge.get("node") or {}
                 if (v_node.get("sku") or "").strip().upper() == clean_sku.upper():
-                    return _extract_numeric_id(node.get("id"))
-        return None
+                    matched.append((status_rank.get(node_status, 3), _extract_numeric_id(node.get("id"))))
+                    break
+        if not matched:
+            return None
+        matched.sort(key=lambda x: x[0])
+        return matched[0][1]
 
     def find_product_by_handle(self, handle):
+        """
+        Mencari produk berdasarkan handle (fail-safe: raise RuntimeError jika API gagal).
+        """
         clean_handle = (handle or "").strip().lower()
         if not clean_handle:
             return None
         res = self.rest("GET", "products.json", params={"handle": clean_handle, "limit": 5})
-        if res.status_code == 200:
-            for p in res.json().get("products", []):
-                if (p.get("handle") or "").strip().lower() == clean_handle:
-                    return str(p["id"])
-        return None
+        if res.status_code != 200:
+            raise RuntimeError(f"[{self.label}] Gagal cek handle '{clean_handle}' (HTTP {res.status_code})")
+        status_rank = {"active": 0, "draft": 1, "archived": 2}
+        matched = []
+        for p in res.json().get("products", []):
+            if (p.get("handle") or "").strip().lower() == clean_handle:
+                matched.append((status_rank.get((p.get("status") or "archived").lower(), 3), str(p["id"])))
+        if not matched:
+            return None
+        matched.sort(key=lambda x: x[0])
+        return matched[0][1]
+
+    def list_all_products_any_status(self, fields=None):
+        """Mengambil semua produk (active, draft, archived) untuk pemetaan migrasi link-existing."""
+        products = []
+        next_url = f"{self.base_rest_url}/products.json"
+        params = {"limit": 250, "status": "any"}
+        if fields:
+            params["fields"] = fields
+        while next_url:
+            res = self.rest("GET", next_url, params=params, timeout=45)
+            if res.status_code != 200:
+                raise RuntimeError(f"[{self.label}] Gagal memuat katalog produk (HTTP {res.status_code}): {res.text[:200]}")
+            products.extend(res.json().get("products", []))
+            link_header = res.headers.get("Link", "")
+            next_url = None
+            params = None
+            if link_header:
+                for part in link_header.split(","):
+                    if 'rel="next"' in part:
+                        start = part.find("<")
+                        end = part.find(">")
+                        if start != -1 and end != -1:
+                            next_url = part[start + 1:end]
+                        break
+        return products
 
     def list_all_products(self, status="active", limit_total=None):
         """Mengambil semua produk dengan pagination berbasis Link header."""
@@ -882,7 +932,10 @@ class ShopifySyncEngine:
             if found_id:
                 dest_prod = target.client.get_product_by_id(found_id)
                 if dest_prod:
-                    return dest_prod, mapped
+                    dest_sku = _extract_primary_sku(dest_prod)
+                    # Jangan pernah tautkan via handle jika kedua produk punya SKU berbeda (mencegah salah produk!)
+                    if not (sku and dest_sku and sku.upper() != dest_sku.upper()):
+                        return dest_prod, mapped
 
         return None, mapped
 
@@ -1222,6 +1275,97 @@ class ShopifySyncEngine:
 
         return {"status": "ignored", "reason": f"Unsupported topic: {clean_topic}"}
 
+    def link_existing_products(self, target_filter=None):
+        """
+        Migrasi aman (100% READ-ONLY terhadap Shopify):
+        Membaca semua produk ACTIVE (PS + Featured) di IDWX dan mencocokkannya dengan
+        produk yang SUDAH ADA di masing-masing toko tujuan (berdasarkan SKU prioritas
+        ACTIVE -> DRAFT -> ARCHIVED, lalu fallback handle) lalu menyimpan relasinya
+        ke state/shopify_sync_map.json tanpa mengubah data apa pun di Shopify.
+        """
+        active_targets = self.get_active_destinations(target_filter=target_filter)
+        if not self.source.is_configured or not active_targets:
+            raise RuntimeError("Kredensial SOURCE atau DEST Shopify belum lengkap di .env")
+
+        all_src_active = self.source.list_all_products(status="active")
+        eligible_src = [p for p in all_src_active if classify_product_for_sync(p)[0]]
+        print(f"🔍 Memindai {len(eligible_src)} produk eligible (PS + Featured) dari IDWX untuk dicocokkan ke {[t.key for t in active_targets]}...")
+
+        status_rank = {"active": 0, "draft": 1, "archived": 2}
+        report = {}
+
+        for target in active_targets:
+            dest_prods = target.client.list_all_products_any_status(fields="id,handle,status,variants,images")
+            by_sku = {}
+            by_handle = {}
+            for dp in dest_prods:
+                dp_rank = status_rank.get((dp.get("status") or "archived").lower(), 3)
+                dp_handle = (dp.get("handle") or "").strip().lower()
+                if dp_handle:
+                    prev_h = by_handle.get(dp_handle)
+                    if not prev_h or dp_rank < prev_h[0]:
+                        by_handle[dp_handle] = (dp_rank, dp)
+                for dv in dp.get("variants") or []:
+                    d_sku = (dv.get("sku") or "").strip().upper()
+                    if d_sku:
+                        prev_s = by_sku.get(d_sku)
+                        if not prev_s or dp_rank < prev_s[0]:
+                            by_sku[d_sku] = (dp_rank, dp)
+
+            linked_sku = 0
+            linked_handle = 0
+            missing = []
+            for sp in eligible_src:
+                src_id = _extract_numeric_id(sp.get("id"))
+                sku = _extract_primary_sku(sp)
+                handle = (sp.get("handle") or "").strip().lower()
+                _, cat, _ = classify_product_for_sync(sp)
+                img_sig = _compute_image_signature(sp)
+
+                matched_dp = None
+                via = ""
+                if sku and sku.upper() in by_sku:
+                    matched_dp = by_sku[sku.upper()][1]
+                    via = "sku"
+                    linked_sku += 1
+                elif handle and handle in by_handle:
+                    cand_dp = by_handle[handle][1]
+                    cand_sku = _extract_primary_sku(cand_dp)
+                    # Hanya cocokkan via handle jika tidak terjadi benturan SKU berbeda
+                    if not (sku and cand_sku and sku.upper() != cand_sku.upper()):
+                        matched_dp = cand_dp
+                        via = "handle"
+                        linked_handle += 1
+
+                if matched_dp:
+                    set_target_sync_entry(target.key, src_id, {
+                        "dest_product_id": str(matched_dp["id"]),
+                        "sku": sku,
+                        "handle": matched_dp.get("handle") or handle,
+                        "status": (matched_dp.get("status") or "active").lower(),
+                        "category": cat,
+                        "linked_via": via,
+                        "last_image_sig": img_sig,
+                        "last_synced_at": datetime.now(WIB).isoformat(),
+                    })
+                else:
+                    missing.append({"sku": sku, "title": (sp.get("title") or "")[:50]})
+
+            report[target.key] = {
+                "dest_total_products": len(dest_prods),
+                "eligible_idwx": len(eligible_src),
+                "linked_by_sku": linked_sku,
+                "linked_by_handle": linked_handle,
+                "total_linked": linked_sku + linked_handle,
+                "missing_count": len(missing),
+                "sample_missing": missing[:10],
+            }
+            print(
+                f"  ✅ {target.key:14s}: {linked_sku + linked_handle}/{len(eligible_src)} produk terhubung "
+                f"(SKU={linked_sku}, Handle={linked_handle}) | Belum ada di toko tujuan: {len(missing)}"
+            )
+        return report
+
     def backfill_all_active(self, limit_total=None, dry_run=False, target_filter=None):
         """Sinkronisasi awal seluruh produk ACTIVE (khusus Consignment Photo Studio & Featured) ke toko tujuan."""
         active_targets = self.get_active_destinations(target_filter=target_filter)
@@ -1411,6 +1555,7 @@ def _cli_main(argv):
         print(
             "Penggunaan:\n"
             "  python3 shopify_sync.py check\n"
+            "  python3 shopify_sync.py link-existing [--target omniluxe,oneluxe,preownedwatch]\n"
             "  python3 shopify_sync.py sync-one <SKU_ATAU_PRODUCT_ID> [--target omniluxe,oneluxe,preownedwatch] [--dry-run]\n"
             "  python3 shopify_sync.py backfill [--target omniluxe] [--limit N] [--dry-run]\n"
             "  python3 shopify_sync.py register-webhooks [CALLBACK_URL]\n"
@@ -1438,6 +1583,11 @@ def _cli_main(argv):
                 lid, lname = dest.client.resolve_target_location(dest.location_name)
                 extra = f" | store={dest.client.store_name} | lokasi target='{lname}' (ID: {lid}) dari {[l.get('name') for l in d_locs]}"
             print(f"  - {dest.key:14s} ({dest.public_url}) -> {status_str}{extra}")
+        return 0
+
+    if cmd == "link-existing":
+        rep = engine.link_existing_products(target_filter=target_filter)
+        print(json.dumps(rep, indent=2, ensure_ascii=False))
         return 0
 
     if cmd == "sync-one":
