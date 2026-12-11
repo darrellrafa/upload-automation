@@ -1588,8 +1588,11 @@ def extract_post_links_via_api(blogger_service):
 
         for post in items:
             published_date = post.get('published', '')
-            # Pastikan field 'url' ada dan tanggal publikasi berada di rentang valid
-            if 'url' in post and published_date[:10] in valid_dates:
+            post_labels = post.get('labels', []) or []
+            has_new_arrival = any('NEW ARRIVAL' in str(lbl).upper() for lbl in post_labels)
+            # Hanya antrekan postingan yang sudah memiliki label 'NEW ARRIVAL' agar postingan yang
+            # telat diberi label tidak terkunci prematur di processed_urls.json
+            if 'url' in post and published_date[:10] in valid_dates and has_new_arrival:
                 post_links.add(post['url'])
 
         return list(post_links)
@@ -1609,8 +1612,8 @@ def classify_and_process_url(blogger_service, url):
         # Pengecekan Wajib Label NEW ARRIVAL
         is_new_arrival = any('NEW ARRIVAL' in label.upper() for label in labels)
         if not is_new_arrival:
-            print(f"⏭️ {url} dilewati karena TIDAK memiliki tag/label 'NEW ARRIVAL'.")
-            return True
+            print(f"⏭️ {url} dilewati sementara karena belum memiliki tag/label 'NEW ARRIVAL' (tidak dikunci di processed_urls).")
+            return False
 
         raw_html = response.get('content', '')
 
