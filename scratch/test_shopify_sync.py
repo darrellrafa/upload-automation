@@ -2,10 +2,13 @@ import os
 import sys
 import hmac
 import json
+import time
 import base64
 import hashlib
 import tempfile
+import threading
 import unittest
+from concurrent.futures import ThreadPoolExecutor
 from unittest.mock import MagicMock
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -369,6 +372,103 @@ class TestShopifyMultiStoreSync(unittest.TestCase):
             self.assertEqual(call[0][0], "GET")
         entry = shopify_sync.get_target_sync_entry("omniluxe", "9001")
         self.assertEqual(entry["dest_product_id"], "200")
+
+    def test_concurrent_create_and_update_webhooks_never_double_create(self):
+        """
+        Simulasi race condition saat produk baru dibuat di IDWX:
+        products/create + products/update (identik) + products/update (stok jadi 1)
+        masuk bersamaan dengan webhook_id berbeda.
+        Wajib hanya 1x POST products.json per toko tujuan (tidak pernah double-upload).
+        """
+        prod_v1 = _sample_source_product(product_id=9900777, status="active", sku="RACE-SKU-01", inv_qty=0)
+        prod_v1["updated_at"] = "2026-12-21T11:39:31+00:00"
+        prod_v2 = _sample_source_product(product_id=9900777, status="active", sku="RACE-SKU-01", inv_qty=1)
+        prod_v2["updated_at"] = "2026-12-21T11:39:36+00:00"
+
+        post_counts = {"omniluxe": 0, "oneluxe": 0, "preownedwatch": 0}
+        put_counts = {"omniluxe": 0, "oneluxe": 0, "preownedwatch": 0}
+        created_store = {}
+        count_lock = threading.Lock()
+
+        def make_rest_side_effect(t_key, dest_num):
+            def _rest(method, path, **kwargs):
+                if method == "POST" and path == "products.json":
+                    # Simulasi latency upload gambar ke Shopify
+                    time.sleep(0.12)
+                    with count_lock:
+                        post_counts[t_key] += 1
+                        created_obj = {
+                            "id": dest_num + post_counts[t_key],
+                            "handle": prod_v1["handle"],
+                            "status": "active",
+                            "variants": [{"id": 7700 + dest_num, "sku": "RACE-SKU-01", "inventory_item_id": 8800 + dest_num}],
+                            "images": prod_v1["images"],
+                        }
+                        created_store[(t_key, str(created_obj["id"]))] = created_obj
+                    return _mock_response(201, {"product": created_obj})
+                if method == "PUT" and path.startswith("products/"):
+                    with count_lock:
+                        put_counts[t_key] += 1
+                        pid = path.split("/")[1].replace(".json", "")
+                        existing_obj = created_store[(t_key, pid)]
+                    return _mock_response(200, {"product": existing_obj})
+                return _mock_response(200, {})
+            return _rest
+
+        for idx, t in enumerate((self.t_omni, self.t_one, self.t_pre), 1):
+            t.client.rest.side_effect = make_rest_side_effect(t.key, idx * 100000)
+            t.client.get_product_by_id.side_effect = lambda pid, tk=t.key: created_store.get((tk, str(pid)))
+
+        def fire_wh(delay_s, topic, payload, wh_id):
+            if delay_s:
+                time.sleep(delay_s)
+            return self.engine.handle_webhook(topic, payload, webhook_id=wh_id)
+
+        with ThreadPoolExecutor(max_workers=3) as pool:
+            f1 = pool.submit(fire_wh, 0.0, "products/create", prod_v1, "wh-race-create-1")
+            f2 = pool.submit(fire_wh, 0.02, "products/update", prod_v1, "wh-race-update-dup-2")
+            f3 = pool.submit(fire_wh, 0.04, "products/update", prod_v2, "wh-race-update-qty1-3")
+            r1, r2, r3 = f1.result(), f2.result(), f3.result()
+
+        # Pastikan tiap toko HANYA 1x POST products.json (ZERO duplicate!)
+        for t in (self.t_omni, self.t_one, self.t_pre):
+            self.assertEqual(post_counts[t.key], 1, f"{t.key} melakukan POST lebih dari 1x!")
+            # Burst identik dilewati (unchanged_skipped), hanya update qty=1 yang melakukan 1x PUT
+            self.assertEqual(put_counts[t.key], 1, f"{t.key} seharusnya hanya 1x PUT untuk perubahan stok!")
+            last_inv_call = t.client.set_inventory_available.call_args_list[-1]
+            self.assertEqual(last_inv_call[0][2], 1)
+
+        self.assertEqual(r1["status"], "success")
+        self.assertEqual(r2["status"], "skipped")
+        self.assertEqual(r3["status"], "success")
+
+    def test_stale_out_of_order_webhook_does_not_overwrite_newer_sync(self):
+        """Webhook lama yang datang terlambat (out-of-order) tidak boleh menimpa stok/harga terbaru."""
+        prod_new = _sample_source_product(product_id=9900888, status="active", sku="ORDER-SKU-01", inv_qty=1)
+        prod_new["updated_at"] = "2026-12-21T11:39:36+00:00"
+        prod_old = _sample_source_product(product_id=9900888, status="active", sku="ORDER-SKU-01", inv_qty=0)
+        prod_old["updated_at"] = "2026-12-21T11:39:31+00:00"
+
+        created_obj = {
+            "id": 555001,
+            "handle": prod_new["handle"],
+            "status": "active",
+            "variants": [{"id": 99555, "sku": "ORDER-SKU-01", "inventory_item_id": 66555}],
+            "images": prod_new["images"],
+        }
+        self.t_omni.client.rest.return_value = _mock_response(201, {"product": created_obj})
+        res_new = self.engine.sync_product(prod_new, fetch_seo=False, target_filter="omniluxe")
+        self.assertEqual(res_new["status"], "success")
+
+        # Sekarang webhook lama (qty=0, timestamp lebih tua) tiba belakangan
+        self.t_omni.client.get_product_by_id.return_value = created_obj
+        self.t_omni.client.rest.reset_mock()
+        self.t_omni.client.set_inventory_available.reset_mock()
+        res_old = self.engine.sync_product(prod_old, fetch_seo=False, target_filter="omniluxe")
+        self.assertEqual(res_old["status"], "skipped")
+        self.assertEqual(res_old["targets"]["omniluxe"]["action"], "stale_skipped")
+        self.t_omni.client.rest.assert_not_called()
+        self.t_omni.client.set_inventory_available.assert_not_called()
 
 
 if __name__ == "__main__":

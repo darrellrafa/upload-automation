@@ -34,9 +34,15 @@ import hmac
 import base64
 import hashlib
 import threading
+import contextlib
 from concurrent.futures import ThreadPoolExecutor, as_completed
 import requests
 from datetime import datetime, timezone, timedelta
+
+try:
+    import fcntl
+except ImportError:
+    fcntl = None
 
 WIB = timezone(timedelta(hours=7))
 API_VERSION = os.getenv("SHOPIFY_API_VERSION", "2025-01").strip() or "2025-01"
@@ -113,6 +119,8 @@ SYNC_MAP_FILE = os.path.join(STATE_DIR, "shopify_sync_map.json")
 SYNC_DEDUP_FILE = os.path.join(STATE_DIR, "shopify_sync_webhook_ids.json")
 
 _STATE_LOCK = threading.RLock()
+_INPROC_LOCKS_GUARD = threading.Lock()
+_INPROC_LOCKS = {}
 _DEDUP_TTL_SECONDS = 3600  # 1 jam dedup delivery webhook Shopify
 _PROCESSED_WEBHOOK_IDS = {}
 
@@ -651,8 +659,54 @@ def build_destination_targets_from_env():
 
 
 # ==============================================================================
-# 4. PERSISTENSI MAPPING PER-TARGET & DEDUPLIKASI WEBHOOK
+# 4. PERSISTENSI MAPPING PER-TARGET, FILE LOCK LINTAS-PROSES & DEDUP WEBHOOK
 # ==============================================================================
+def _get_inproc_lock(lock_key):
+    with _INPROC_LOCKS_GUARD:
+        lk = _INPROC_LOCKS.get(lock_key)
+        if lk is None:
+            lk = threading.Lock()
+            _INPROC_LOCKS[lock_key] = lk
+        return lk
+
+
+@contextlib.contextmanager
+def _cross_process_lock(lock_path):
+    """
+    Lock eksklusif lintas-thread DAN lintas-proses (uWSGI multi-worker di PythonAnywhere)
+    menggunakan kombinasi threading.Lock + fcntl.flock agar webhook paralel untuk
+    produk yang sama atau penulisan file state tidak pernah race condition.
+    """
+    norm_path = os.path.abspath(lock_path)
+    inproc = _get_inproc_lock(norm_path)
+    with inproc:
+        os.makedirs(os.path.dirname(norm_path), exist_ok=True)
+        lock_file = open(norm_path, "a+", encoding="utf-8")
+        try:
+            if fcntl is not None:
+                fcntl.flock(lock_file.fileno(), fcntl.LOCK_EX)
+            yield
+        finally:
+            try:
+                if fcntl is not None:
+                    fcntl.flock(lock_file.fileno(), fcntl.LOCK_UN)
+            finally:
+                lock_file.close()
+
+
+@contextlib.contextmanager
+def _product_sync_lock(src_id):
+    """Mengunci sinkronisasi per source_product_id agar tidak pernah double-create lintas worker."""
+    safe_id = re.sub(r'[^A-Za-z0-9_\-]', '_', str(src_id or "").strip())
+    if not safe_id:
+        yield
+        return
+    lock_dir = os.path.join(os.path.dirname(os.path.abspath(SYNC_MAP_FILE)), "locks")
+    lock_path = os.path.join(lock_dir, f"product_{safe_id}.lock")
+    with _cross_process_lock(lock_path):
+        yield
+
+
 def _load_json_file(path, default):
     try:
         if os.path.exists(path):
@@ -673,65 +727,74 @@ def _save_json_file_atomic(path, data):
     os.replace(tmp_path, path)
 
 
+def _read_all_sync_maps_unlocked():
+    raw = _load_json_file(SYNC_MAP_FILE, {})
+    # Migrasi otomatis jika file lama memakai format flat {src_id: {...}}
+    if raw and all(str(k).isdigit() for k in raw.keys()):
+        return {"default": raw}
+    return raw
+
+
 def load_all_sync_maps():
-    with _STATE_LOCK:
-        raw = _load_json_file(SYNC_MAP_FILE, {})
-        # Migrasi otomatis jika file lama memakai format flat {src_id: {...}}
-        if raw and all(str(k).isdigit() for k in raw.keys()):
-            return {"default": raw}
-        return raw
+    with _cross_process_lock(f"{SYNC_MAP_FILE}.lock"):
+        with _STATE_LOCK:
+            return _read_all_sync_maps_unlocked()
 
 
 def get_target_sync_entry(target_key, src_id):
-    with _STATE_LOCK:
-        all_maps = load_all_sync_maps()
-        return dict((all_maps.get(target_key) or {}).get(str(src_id)) or {})
+    with _cross_process_lock(f"{SYNC_MAP_FILE}.lock"):
+        with _STATE_LOCK:
+            all_maps = _read_all_sync_maps_unlocked()
+            return dict((all_maps.get(target_key) or {}).get(str(src_id)) or {})
 
 
 def set_target_sync_entry(target_key, src_id, entry):
-    with _STATE_LOCK:
-        all_maps = load_all_sync_maps()
-        if target_key not in all_maps or not isinstance(all_maps[target_key], dict):
-            all_maps[target_key] = {}
-        all_maps[target_key][str(src_id)] = entry
-        _save_json_file_atomic(SYNC_MAP_FILE, all_maps)
-
-
-def remove_target_sync_entry(target_key, src_id):
-    with _STATE_LOCK:
-        all_maps = load_all_sync_maps()
-        if isinstance(all_maps.get(target_key), dict):
-            all_maps[target_key].pop(str(src_id), None)
+    with _cross_process_lock(f"{SYNC_MAP_FILE}.lock"):
+        with _STATE_LOCK:
+            all_maps = _read_all_sync_maps_unlocked()
+            if target_key not in all_maps or not isinstance(all_maps[target_key], dict):
+                all_maps[target_key] = {}
+            all_maps[target_key][str(src_id)] = entry
             _save_json_file_atomic(SYNC_MAP_FILE, all_maps)
 
 
+def remove_target_sync_entry(target_key, src_id):
+    with _cross_process_lock(f"{SYNC_MAP_FILE}.lock"):
+        with _STATE_LOCK:
+            all_maps = _read_all_sync_maps_unlocked()
+            if isinstance(all_maps.get(target_key), dict):
+                all_maps[target_key].pop(str(src_id), None)
+                _save_json_file_atomic(SYNC_MAP_FILE, all_maps)
+
+
 def is_duplicate_webhook_delivery(webhook_id):
-    """Mencegah pemrosesan ganda saat Shopify mengirim ulang webhook ID yang sama."""
+    """Mencegah pemrosesan ganda saat Shopify mengirim ulang webhook ID yang sama (lintas-worker)."""
     if not webhook_id:
         return False
     wid = str(webhook_id).strip()
     now = time.time()
-    with _STATE_LOCK:
-        expired = [k for k, ts in _PROCESSED_WEBHOOK_IDS.items() if now - ts > _DEDUP_TTL_SECONDS]
-        for k in expired:
-            _PROCESSED_WEBHOOK_IDS.pop(k, None)
+    with _cross_process_lock(f"{SYNC_DEDUP_FILE}.lock"):
+        with _STATE_LOCK:
+            expired = [k for k, ts in _PROCESSED_WEBHOOK_IDS.items() if now - ts > _DEDUP_TTL_SECONDS]
+            for k in expired:
+                _PROCESSED_WEBHOOK_IDS.pop(k, None)
 
-        if wid in _PROCESSED_WEBHOOK_IDS:
-            return True
+            if wid in _PROCESSED_WEBHOOK_IDS:
+                return True
 
-        disk_ids = _load_json_file(SYNC_DEDUP_FILE, {})
-        disk_ids = {k: ts for k, ts in disk_ids.items() if now - float(ts) <= _DEDUP_TTL_SECONDS}
-        if wid in disk_ids:
-            _PROCESSED_WEBHOOK_IDS[wid] = float(disk_ids[wid])
-            return True
+            disk_ids = _load_json_file(SYNC_DEDUP_FILE, {})
+            disk_ids = {k: ts for k, ts in disk_ids.items() if now - float(ts) <= _DEDUP_TTL_SECONDS}
+            if wid in disk_ids:
+                _PROCESSED_WEBHOOK_IDS[wid] = float(disk_ids[wid])
+                return True
 
-        _PROCESSED_WEBHOOK_IDS[wid] = now
-        disk_ids[wid] = now
-        try:
-            _save_json_file_atomic(SYNC_DEDUP_FILE, disk_ids)
-        except Exception:
-            pass
-        return False
+            _PROCESSED_WEBHOOK_IDS[wid] = now
+            disk_ids[wid] = now
+            try:
+                _save_json_file_atomic(SYNC_DEDUP_FILE, disk_ids)
+            except Exception:
+                pass
+            return False
 
 
 # ==============================================================================
@@ -778,6 +841,61 @@ def _compute_image_signature(source_product):
         sig_parts.append(f"{pos}:{src}")
     raw = "|".join(sig_parts)
     return hashlib.sha256(raw.encode("utf-8")).hexdigest()[:16]
+
+
+def _parse_iso_ts(raw_ts):
+    """Mengubah ISO-8601 timestamp Shopify menjadi float epoch UTC (atau None jika kosong/invalid)."""
+    if not raw_ts:
+        return None
+    s = str(raw_ts).strip()
+    if not s:
+        return None
+    if s.endswith("Z"):
+        s = s[:-1] + "+00:00"
+    try:
+        dt = datetime.fromisoformat(s)
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=timezone.utc)
+        return dt.timestamp()
+    except Exception:
+        return None
+
+
+def _compute_payload_signature(source_product):
+    """
+    Fingerprint ringkas seluruh field penting produk (status, title, harga, stok, tags,
+    deskripsi, options, gambar) untuk melewati burst webhook identik tanpa PUT berulang.
+    """
+    variants_sig = []
+    for v in source_product.get("variants") or []:
+        variants_sig.append({
+            "sku": (v.get("sku") or "").strip(),
+            "price": str(v.get("price") or "0"),
+            "compare_at_price": str(v["compare_at_price"]) if v.get("compare_at_price") not in (None, "") else None,
+            "opt1": v.get("option1"),
+            "opt2": v.get("option2"),
+            "opt3": v.get("option3"),
+            "qty": v.get("inventory_quantity"),
+            "policy": v.get("inventory_policy") or "deny",
+        })
+    body_obj = {
+        "status": (source_product.get("status") or "").strip().lower(),
+        "title": source_product.get("title") or "",
+        "handle": source_product.get("handle") or "",
+        "vendor": source_product.get("vendor") or "",
+        "product_type": source_product.get("product_type") or "",
+        "tags": source_product.get("tags") or "",
+        "template_suffix": source_product.get("template_suffix") or "",
+        "body_html_hash": hashlib.sha256((source_product.get("body_html") or "").encode("utf-8")).hexdigest()[:16],
+        "options": [
+            {"name": o.get("name"), "values": o.get("values")}
+            for o in (source_product.get("options") or [])
+        ],
+        "variants": variants_sig,
+        "img_sig": _compute_image_signature(source_product),
+    }
+    raw = json.dumps(body_obj, sort_keys=True, ensure_ascii=False)
+    return hashlib.sha256(raw.encode("utf-8")).hexdigest()[:20]
 
 
 def build_destination_product_payload(source_product, include_images=True, seo_meta=None, existing_dest_product=None):
@@ -997,12 +1115,15 @@ class ShopifySyncEngine:
             results.append({"sku": dv.get("sku", ""), "available": target_qty})
         return results
 
-    def _sync_product_to_single_target(self, target, source_product, seo_meta, eligible, category, elig_reason, dry_run=False):
+    def _sync_product_to_single_target(self, target, source_product, seo_meta, eligible, category, elig_reason, dry_run=False, force=False):
         src_id = _extract_numeric_id(source_product.get("id"))
         src_status = (source_product.get("status") or "").strip().lower()
         sku = _extract_primary_sku(source_product)
         title = source_product.get("title") or ""
         img_sig = _compute_image_signature(source_product)
+        payload_sig = _compute_payload_signature(source_product)
+        src_updated_raw = str(source_product.get("updated_at") or "").strip()
+        src_updated_ts = _parse_iso_ts(src_updated_raw)
 
         existing_dest, mapped_entry = self._find_existing_dest_product(target, source_product)
 
@@ -1030,6 +1151,8 @@ class ShopifySyncEngine:
                 "status": "draft",
                 "category": category,
                 "last_image_sig": (mapped_entry or {}).get("last_image_sig", img_sig),
+                "last_payload_sig": payload_sig,
+                "last_source_updated_at": src_updated_raw or (mapped_entry or {}).get("last_source_updated_at", ""),
                 "last_synced_at": datetime.now(WIB).isoformat(),
             })
             return {"target": target.key, "status": "success", "action": "draft_ineligible", "dest_product_id": dest_id, "sku": sku, "inventory": inv_res}
@@ -1056,6 +1179,8 @@ class ShopifySyncEngine:
                 "status": "draft",
                 "category": category,
                 "last_image_sig": (mapped_entry or {}).get("last_image_sig", img_sig),
+                "last_payload_sig": payload_sig,
+                "last_source_updated_at": src_updated_raw or (mapped_entry or {}).get("last_source_updated_at", ""),
                 "last_synced_at": datetime.now(WIB).isoformat(),
             })
             return {"target": target.key, "status": "success", "action": "draft_and_zero", "dest_product_id": dest_id, "sku": sku, "inventory": inv_res}
@@ -1067,8 +1192,36 @@ class ShopifySyncEngine:
         if existing_dest:
             dest_id = str(existing_dest["id"])
             prev_img_sig = (mapped_entry or {}).get("last_image_sig", "")
+            prev_payload_sig = (mapped_entry or {}).get("last_payload_sig", "")
+            prev_updated_ts = _parse_iso_ts((mapped_entry or {}).get("last_source_updated_at"))
             dest_img_count = len(existing_dest.get("images") or [])
             src_img_count = len(source_product.get("images") or [])
+            dest_status_actual = (existing_dest.get("status") or "").strip().lower()
+
+            # Guard anti out-of-order / burst identik (hanya untuk webhook otomatis, bukan manual force sync)
+            if not dry_run and not force:
+                if src_updated_ts is not None and prev_updated_ts is not None and src_updated_ts < prev_updated_ts:
+                    return {
+                        "target": target.key,
+                        "status": "skipped",
+                        "action": "stale_skipped",
+                        "dest_product_id": dest_id,
+                        "sku": sku,
+                    }
+                if (
+                    prev_payload_sig
+                    and prev_payload_sig == payload_sig
+                    and dest_status_actual == dest_status_str
+                    and dest_img_count == src_img_count
+                ):
+                    return {
+                        "target": target.key,
+                        "status": "skipped",
+                        "action": "unchanged_skipped",
+                        "dest_product_id": dest_id,
+                        "sku": sku,
+                    }
+
             need_image_sync = (prev_img_sig != img_sig) or (dest_img_count != src_img_count)
 
             payload = build_destination_product_payload(
@@ -1087,7 +1240,7 @@ class ShopifySyncEngine:
                 return {"target": target.key, "status": "error", "action": "update", "dest_product_id": dest_id, "sku": sku, "message": f"HTTP {res.status_code}: {res.text[:200]}"}
 
             updated_dest = res.json().get("product") or existing_dest
-            if is_active_status and (existing_dest.get("status") or "").lower() != "active":
+            if is_active_status and dest_status_actual != "active":
                 self._apply_category_and_publications(target, dest_id, is_active=True)
             inv_res = self._sync_inventory_for_variants(target, source_product, updated_dest, force_zero=False)
 
@@ -1098,6 +1251,8 @@ class ShopifySyncEngine:
                 "status": dest_status_str,
                 "category": category,
                 "last_image_sig": img_sig,
+                "last_payload_sig": payload_sig,
+                "last_source_updated_at": src_updated_raw or (mapped_entry or {}).get("last_source_updated_at", ""),
                 "last_synced_at": datetime.now(WIB).isoformat(),
             })
             return {"target": target.key, "status": "success", "action": "updated", "dest_product_id": dest_id, "sku": sku, "dest_status": dest_status_str, "image_synced": need_image_sync, "inventory": inv_res}
@@ -1129,13 +1284,18 @@ class ShopifySyncEngine:
                 "status": dest_status_str,
                 "category": category,
                 "last_image_sig": img_sig,
+                "last_payload_sig": payload_sig,
+                "last_source_updated_at": src_updated_raw,
                 "last_synced_at": datetime.now(WIB).isoformat(),
             })
         return {"target": target.key, "status": "success", "action": "created", "dest_product_id": dest_id, "sku": sku, "category": category, "dest_status": dest_status_str, "inventory": inv_res}
 
-    def sync_product(self, source_product, fetch_seo=True, dry_run=False, target_filter=None):
+    def sync_product(self, source_product, fetch_seo=True, dry_run=False, target_filter=None, force=False):
         """
         Sinkronisasi penuh 1 produk IDWX ke semua toko tujuan yang terkonfigurasi secara paralel.
+        Dilindungi file lock per source_product_id (lintas-thread & lintas-worker uWSGI)
+        sehingga burst webhook products/create + products/update + inventory_levels/update
+        tidak pernah membuat produk ganda (double upload).
         """
         active_targets = self.get_active_destinations(target_filter=target_filter)
         if not SHOPIFY_SYNC_ENABLED or not self.source.is_configured or not active_targets:
@@ -1145,65 +1305,69 @@ class ShopifySyncEngine:
         sku = _extract_primary_sku(source_product)
         eligible, category, elig_reason = classify_product_for_sync(source_product)
 
-        # Fast-skip: jika tidak eligible dan tidak ada di mapping target mana pun -> langsung return tanpa API call!
-        if not eligible:
-            has_any_mapping = any(bool(get_target_sync_entry(t.key, src_id).get("dest_product_id")) for t in active_targets)
-            if not has_any_mapping:
-                return {
-                    "status": "skipped",
-                    "action": category,
-                    "source_product_id": src_id,
-                    "sku": sku,
-                    "reason": elig_reason,
-                }
+        lock_ctx = contextlib.nullcontext() if (dry_run or not src_id) else _product_sync_lock(src_id)
+        with lock_ctx:
+            # Fast-skip: jika tidak eligible dan tidak ada di mapping target mana pun -> langsung return tanpa API call!
+            if not eligible:
+                has_any_mapping = any(bool(get_target_sync_entry(t.key, src_id).get("dest_product_id")) for t in active_targets)
+                if not has_any_mapping:
+                    return {
+                        "status": "skipped",
+                        "action": category,
+                        "source_product_id": src_id,
+                        "sku": sku,
+                        "reason": elig_reason,
+                    }
 
-        src_status = (source_product.get("status") or "").strip().lower()
-        seo_meta = (
-            self.source.get_product_seo_metafields(src_id)
-            if (fetch_seo and eligible and src_status in ("active", "draft") and src_id)
-            else {}
-        )
+            src_status = (source_product.get("status") or "").strip().lower()
+            seo_meta = (
+                self.source.get_product_seo_metafields(src_id)
+                if (fetch_seo and eligible and src_status in ("active", "draft") and src_id)
+                else {}
+            )
 
-        per_target = {}
-        if len(active_targets) == 1:
-            t = active_targets[0]
-            try:
-                per_target[t.key] = self._sync_product_to_single_target(t, source_product, seo_meta, eligible, category, elig_reason, dry_run=dry_run)
-            except Exception as e:
-                per_target[t.key] = {"target": t.key, "status": "error", "message": _sanitize_error(e)}
-        else:
-            with ThreadPoolExecutor(max_workers=len(active_targets)) as pool:
-                future_map = {
-                    pool.submit(
-                        self._sync_product_to_single_target,
-                        t, source_product, seo_meta, eligible, category, elig_reason, dry_run
-                    ): t.key
-                    for t in active_targets
-                }
-                for fut in as_completed(future_map):
-                    t_key = future_map[fut]
-                    try:
-                        per_target[t_key] = fut.result()
-                    except Exception as e:
-                        per_target[t_key] = {"target": t_key, "status": "error", "message": _sanitize_error(e)}
+            per_target = {}
+            if len(active_targets) == 1:
+                t = active_targets[0]
+                try:
+                    per_target[t.key] = self._sync_product_to_single_target(
+                        t, source_product, seo_meta, eligible, category, elig_reason, dry_run=dry_run, force=force
+                    )
+                except Exception as e:
+                    per_target[t.key] = {"target": t.key, "status": "error", "message": _sanitize_error(e)}
+            else:
+                with ThreadPoolExecutor(max_workers=len(active_targets)) as pool:
+                    future_map = {
+                        pool.submit(
+                            self._sync_product_to_single_target,
+                            t, source_product, seo_meta, eligible, category, elig_reason, dry_run, force
+                        ): t.key
+                        for t in active_targets
+                    }
+                    for fut in as_completed(future_map):
+                        t_key = future_map[fut]
+                        try:
+                            per_target[t_key] = fut.result()
+                        except Exception as e:
+                            per_target[t_key] = {"target": t_key, "status": "error", "message": _sanitize_error(e)}
 
-        statuses = [r.get("status") for r in per_target.values()]
-        if any(s == "error" for s in statuses):
-            overall = "partial_error" if any(s == "success" for s in statuses) else "error"
-        elif all(s == "skipped" for s in statuses):
-            overall = "skipped"
-        elif all(s == "dry_run" for s in statuses):
-            overall = "dry_run"
-        else:
-            overall = "success"
+            statuses = [r.get("status") for r in per_target.values()]
+            if any(s == "error" for s in statuses):
+                overall = "partial_error" if any(s == "success" for s in statuses) else "error"
+            elif all(s == "skipped" for s in statuses):
+                overall = "skipped"
+            elif all(s == "dry_run" for s in statuses):
+                overall = "dry_run"
+            else:
+                overall = "success"
 
-        return {
-            "status": overall,
-            "category": category,
-            "source_product_id": src_id,
-            "sku": sku,
-            "targets": per_target,
-        }
+            return {
+                "status": overall,
+                "category": category,
+                "source_product_id": src_id,
+                "sku": sku,
+                "targets": per_target,
+            }
 
     def _delete_from_single_target(self, target, src_id):
         mapped = get_target_sync_entry(target.key, src_id)
@@ -1233,17 +1397,18 @@ class ShopifySyncEngine:
             return {"status": "disabled"}
 
         src_id = _extract_numeric_id(source_product_id)
-        per_target = {}
-        with ThreadPoolExecutor(max_workers=max(1, len(active_targets))) as pool:
-            future_map = {pool.submit(self._delete_from_single_target, t, src_id): t.key for t in active_targets}
-            for fut in as_completed(future_map):
-                t_key = future_map[fut]
-                try:
-                    per_target[t_key] = fut.result()
-                except Exception as e:
-                    per_target[t_key] = {"target": t_key, "status": "error", "message": _sanitize_error(e)}
+        with _product_sync_lock(src_id):
+            per_target = {}
+            with ThreadPoolExecutor(max_workers=max(1, len(active_targets))) as pool:
+                future_map = {pool.submit(self._delete_from_single_target, t, src_id): t.key for t in active_targets}
+                for fut in as_completed(future_map):
+                    t_key = future_map[fut]
+                    try:
+                        per_target[t_key] = fut.result()
+                    except Exception as e:
+                        per_target[t_key] = {"target": t_key, "status": "error", "message": _sanitize_error(e)}
 
-        return {"status": "success", "source_product_id": src_id, "targets": per_target}
+            return {"status": "success", "source_product_id": src_id, "targets": per_target}
 
     def handle_inventory_update(self, inventory_payload, target_filter=None):
         if not self.is_ready:
@@ -1376,14 +1541,15 @@ class ShopifySyncEngine:
                 else:
                     missing.append({"sku": sku, "title": (sp.get("title") or "")[:50]})
 
-            # Simpan seluruh mapping target sekaligus dalam 1 operasi tulis atomik
+            # Simpan seluruh mapping target sekaligus dalam 1 operasi tulis atomik lintas-proses
             if batch_entries:
-                with _STATE_LOCK:
-                    all_maps = load_all_sync_maps()
-                    if target.key not in all_maps or not isinstance(all_maps[target.key], dict):
-                        all_maps[target.key] = {}
-                    all_maps[target.key].update(batch_entries)
-                    _save_json_file_atomic(SYNC_MAP_FILE, all_maps)
+                with _cross_process_lock(f"{SYNC_MAP_FILE}.lock"):
+                    with _STATE_LOCK:
+                        all_maps = _read_all_sync_maps_unlocked()
+                        if target.key not in all_maps or not isinstance(all_maps[target.key], dict):
+                            all_maps[target.key] = {}
+                        all_maps[target.key].update(batch_entries)
+                        _save_json_file_atomic(SYNC_MAP_FILE, all_maps)
 
             report[target.key] = {
                 "dest_active_products": len(dest_prods),
@@ -1438,7 +1604,7 @@ class ShopifySyncEngine:
         for idx, prod in enumerate(eligible_products, 1):
             sku = _extract_primary_sku(prod)
             title = prod.get("title", "")
-            res = self.sync_product(prod, fetch_seo=True, dry_run=dry_run, target_filter=target_filter)
+            res = self.sync_product(prod, fetch_seo=True, dry_run=dry_run, target_filter=target_filter, force=True)
             if res.get("status") in ("success", "dry_run", "skipped"):
                 summary["success"] += 1
             else:
@@ -1570,7 +1736,7 @@ def register_flask_routes(flask_app_instance):
         if not src_prod:
             return jsonify({"status": "not_found", "message": f"Produk ID {product_id} tidak ditemukan"}), 404
 
-        res = engine.sync_product(src_prod, fetch_seo=True, target_filter=target_filter)
+        res = engine.sync_product(src_prod, fetch_seo=True, target_filter=target_filter, force=True)
         return jsonify(res), (200 if res.get("status") in ("success", "skipped") else 500)
 
 
@@ -1636,7 +1802,7 @@ def _cli_main(argv):
             print(f"❌ Produk '{target}' tidak ditemukan di Shopify sumber.")
             return 1
         prod = engine.source.get_product_by_id(pid)
-        res = engine.sync_product(prod, fetch_seo=True, dry_run=dry_run, target_filter=target_filter)
+        res = engine.sync_product(prod, fetch_seo=True, dry_run=dry_run, target_filter=target_filter, force=True)
         print(json.dumps(res, indent=2, ensure_ascii=False))
         return 0 if res.get("status") in ("success", "dry_run", "skipped") else 1
 
