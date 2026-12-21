@@ -323,19 +323,21 @@ class TestShopifyMultiStoreSync(unittest.TestCase):
         src_po = _sample_source_product(product_id=9003, sku="CPO-01", tags="TitipOwner", product_type="", template_suffix="consign")
         self.src.list_all_products.return_value = [src_p1, src_p2, src_po]
 
-        # Toko omniluxe sudah punya EX-001 (ada DRAFT lama id=100 dan ACTIVE baru id=200)
-        self.t_omni.client.list_all_products_any_status.return_value = [
-            {"id": 100, "handle": "old-draft", "status": "draft", "variants": [{"sku": "EX-001"}], "images": []},
-            {"id": 200, "handle": src_p1["handle"], "status": "active", "variants": [{"sku": "EX-001"}], "images": []},
-        ]
+        # Toko omniluxe sudah punya EX-001 (ACTIVE id=200)
+        self.t_omni.client.base_rest_url = "https://omni-luxe-mag.myshopify.com/admin/api/2025-01"
+        self.t_omni.client.rest.return_value = _mock_response(200, {
+            "products": [
+                {"id": 200, "handle": src_p1["handle"], "status": "active", "variants": [{"sku": "EX-001"}]},
+            ]
+        })
 
         rep = self.engine.link_existing_products(target_filter="omniluxe")
         self.assertEqual(rep["omniluxe"]["eligible_idwx"], 2)  # src_po dikecualikan
         self.assertEqual(rep["omniluxe"]["linked_by_sku"], 1)
         self.assertEqual(rep["omniluxe"]["missing_count"], 1)
-        # 100% READ-ONLY: tidak ada POST/PUT ke toko tujuan!
-        self.t_omni.client.rest.assert_not_called()
-        # Mapping menunjuk ke produk ACTIVE (id=200), bukan DRAFT lama (id=100)
+        # 100% READ-ONLY: hanya GET katalog, tidak ada POST/PUT/DELETE!
+        for call in self.t_omni.client.rest.call_args_list:
+            self.assertEqual(call[0][0], "GET")
         entry = shopify_sync.get_target_sync_entry("omniluxe", "9001")
         self.assertEqual(entry["dest_product_id"], "200")
 

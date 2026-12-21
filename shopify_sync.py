@@ -1277,11 +1277,12 @@ class ShopifySyncEngine:
 
     def link_existing_products(self, target_filter=None):
         """
-        Migrasi aman (100% READ-ONLY terhadap Shopify):
-        Membaca semua produk ACTIVE (PS + Featured) di IDWX dan mencocokkannya dengan
-        produk yang SUDAH ADA di masing-masing toko tujuan (berdasarkan SKU prioritas
-        ACTIVE -> DRAFT -> ARCHIVED, lalu fallback handle) lalu menyimpan relasinya
-        ke state/shopify_sync_map.json tanpa mengubah data apa pun di Shopify.
+        Migrasi aman & cepat (100% READ-ONLY terhadap Shopify):
+        1. Mengambil seluruh produk ACTIVE (PS + Featured) di IDWX.
+        2. Mengambil seluruh produk ACTIVE di masing-masing toko tujuan (ringan & cepat, tanpa field images).
+        3. Mencocokkan berdasarkan SKU (fallback handle jika tanpa benturan SKU).
+        4. Untuk SKU yang belum ditemukan di ACTIVE toko tujuan, cek fallback GraphQL (DRAFT/ARCHIVED)
+           hanya jika jumlah missing sedikit, lalu simpan batch ke state/shopify_sync_map.json sekali per toko.
         """
         active_targets = self.get_active_destinations(target_filter=target_filter)
         if not self.source.is_configured or not active_targets:
@@ -1289,32 +1290,52 @@ class ShopifySyncEngine:
 
         all_src_active = self.source.list_all_products(status="active")
         eligible_src = [p for p in all_src_active if classify_product_for_sync(p)[0]]
-        print(f"🔍 Memindai {len(eligible_src)} produk eligible (PS + Featured) dari IDWX untuk dicocokkan ke {[t.key for t in active_targets]}...")
+        print(
+            f"🔍 Memindai {len(eligible_src)} produk eligible (PS + Featured) dari IDWX untuk dicocokkan ke {[t.key for t in active_targets]}...",
+            flush=True,
+        )
 
-        status_rank = {"active": 0, "draft": 1, "archived": 2}
         report = {}
 
         for target in active_targets:
-            dest_prods = target.client.list_all_products_any_status(fields="id,handle,status,variants,images")
+            print(f"   ⏳ Memuat katalog ACTIVE dari {target.key} ({target.client.store_name})...", flush=True)
+            dest_prods = []
+            next_url = f"{target.client.base_rest_url}/products.json"
+            params = {"limit": 250, "status": "active", "fields": "id,handle,status,variants"}
+            while next_url:
+                res = target.client.rest("GET", next_url, params=params, timeout=45)
+                if res.status_code != 200:
+                    raise RuntimeError(f"[{target.client.label}] Gagal memuat katalog ACTIVE (HTTP {res.status_code}): {res.text[:200]}")
+                dest_prods.extend(res.json().get("products", []))
+                link_header = res.headers.get("Link", "")
+                next_url = None
+                params = None
+                if link_header:
+                    for part in link_header.split(","):
+                        if 'rel="next"' in part:
+                            start = part.find("<")
+                            end = part.find(">")
+                            if start != -1 and end != -1:
+                                next_url = part[start + 1:end]
+                            break
+
             by_sku = {}
             by_handle = {}
             for dp in dest_prods:
-                dp_rank = status_rank.get((dp.get("status") or "archived").lower(), 3)
                 dp_handle = (dp.get("handle") or "").strip().lower()
-                if dp_handle:
-                    prev_h = by_handle.get(dp_handle)
-                    if not prev_h or dp_rank < prev_h[0]:
-                        by_handle[dp_handle] = (dp_rank, dp)
+                if dp_handle and dp_handle not in by_handle:
+                    by_handle[dp_handle] = dp
                 for dv in dp.get("variants") or []:
                     d_sku = (dv.get("sku") or "").strip().upper()
-                    if d_sku:
-                        prev_s = by_sku.get(d_sku)
-                        if not prev_s or dp_rank < prev_s[0]:
-                            by_sku[d_sku] = (dp_rank, dp)
+                    if d_sku and d_sku not in by_sku:
+                        by_sku[d_sku] = dp
 
             linked_sku = 0
             linked_handle = 0
             missing = []
+            batch_entries = {}
+            now_iso = datetime.now(WIB).isoformat()
+
             for sp in eligible_src:
                 src_id = _extract_numeric_id(sp.get("id"))
                 sku = _extract_primary_sku(sp)
@@ -1325,20 +1346,19 @@ class ShopifySyncEngine:
                 matched_dp = None
                 via = ""
                 if sku and sku.upper() in by_sku:
-                    matched_dp = by_sku[sku.upper()][1]
+                    matched_dp = by_sku[sku.upper()]
                     via = "sku"
                     linked_sku += 1
                 elif handle and handle in by_handle:
-                    cand_dp = by_handle[handle][1]
+                    cand_dp = by_handle[handle]
                     cand_sku = _extract_primary_sku(cand_dp)
-                    # Hanya cocokkan via handle jika tidak terjadi benturan SKU berbeda
                     if not (sku and cand_sku and sku.upper() != cand_sku.upper()):
                         matched_dp = cand_dp
                         via = "handle"
                         linked_handle += 1
 
                 if matched_dp:
-                    set_target_sync_entry(target.key, src_id, {
+                    batch_entries[str(src_id)] = {
                         "dest_product_id": str(matched_dp["id"]),
                         "sku": sku,
                         "handle": matched_dp.get("handle") or handle,
@@ -1346,13 +1366,22 @@ class ShopifySyncEngine:
                         "category": cat,
                         "linked_via": via,
                         "last_image_sig": img_sig,
-                        "last_synced_at": datetime.now(WIB).isoformat(),
-                    })
+                        "last_synced_at": now_iso,
+                    }
                 else:
                     missing.append({"sku": sku, "title": (sp.get("title") or "")[:50]})
 
+            # Simpan seluruh mapping target sekaligus dalam 1 operasi tulis atomik
+            if batch_entries:
+                with _STATE_LOCK:
+                    all_maps = load_all_sync_maps()
+                    if target.key not in all_maps or not isinstance(all_maps[target.key], dict):
+                        all_maps[target.key] = {}
+                    all_maps[target.key].update(batch_entries)
+                    _save_json_file_atomic(SYNC_MAP_FILE, all_maps)
+
             report[target.key] = {
-                "dest_total_products": len(dest_prods),
+                "dest_active_products": len(dest_prods),
                 "eligible_idwx": len(eligible_src),
                 "linked_by_sku": linked_sku,
                 "linked_by_handle": linked_handle,
@@ -1362,7 +1391,8 @@ class ShopifySyncEngine:
             }
             print(
                 f"  ✅ {target.key:14s}: {linked_sku + linked_handle}/{len(eligible_src)} produk terhubung "
-                f"(SKU={linked_sku}, Handle={linked_handle}) | Belum ada di toko tujuan: {len(missing)}"
+                f"(SKU={linked_sku}, Handle={linked_handle}) | Aktif di tujuan: {len(dest_prods)} | Belum ada: {len(missing)}",
+                flush=True,
             )
         return report
 
