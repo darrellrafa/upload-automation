@@ -230,7 +230,7 @@ class TestShopifyMultiStoreSync(unittest.TestCase):
             t.client.rest.assert_not_called()
 
     def test_update_draft_sold_drafts_and_zeroes_all_3_stores(self):
-        src_prod = _sample_source_product(status="draft", inv_qty=0)
+        src_prod = _sample_source_product(status="draft", price="66000000.00", inv_qty=0)
         for idx, t in enumerate((self.t_omni, self.t_one, self.t_pre), 1):
             dest_id = str(88000000 + idx)
             shopify_sync.set_target_sync_entry(t.key, "9001001", {"dest_product_id": dest_id, "sku": "SKU-SYNC-001"})
@@ -239,6 +239,7 @@ class TestShopifyMultiStoreSync(unittest.TestCase):
                 "handle": src_prod["handle"],
                 "status": "active",
                 "variants": [{"id": 99000 + idx, "sku": "SKU-SYNC-001", "inventory_item_id": 66000 + idx}],
+                "images": src_prod["images"],
             }
             t.client.get_product_by_id.return_value = dest_prod
             t.client.rest.return_value = _mock_response(200, {"product": dest_prod})
@@ -246,9 +247,37 @@ class TestShopifyMultiStoreSync(unittest.TestCase):
         res = self.engine.handle_webhook("products/update", src_prod, webhook_id="wh-3store-sold-1")
         self.assertEqual(res["status"], "success")
         for idx, t in enumerate((self.t_omni, self.t_one, self.t_pre), 1):
-            self.assertEqual(res["targets"][t.key]["action"], "draft_and_zero")
+            self.assertEqual(res["targets"][t.key]["action"], "updated")
+            self.assertEqual(res["targets"][t.key]["dest_status"], "draft")
+            sent_body = t.client.rest.call_args[1]["json_body"]["product"]
+            self.assertEqual(sent_body["status"], "draft")
+            self.assertEqual(sent_body["variants"][0]["price"], "66000000.00")
             t.client.zero_all_inventory_for_item.assert_called_once_with(66000 + idx)
             t.client.set_inventory_available.assert_called_once_with(66000 + idx, 770000 + idx, 0)
+
+    def test_update_draft_with_new_price_and_stock_syncs_all_3_stores(self):
+        src_prod = _sample_source_product(status="draft", price="66000000.00", inv_qty=1, tags="Men", product_type="Watches")
+        for idx, t in enumerate((self.t_omni, self.t_one, self.t_pre), 1):
+            dest_id = str(88000000 + idx)
+            shopify_sync.set_target_sync_entry(t.key, "9001001", {"dest_product_id": dest_id, "sku": "SKU-SYNC-001"})
+            dest_prod = {
+                "id": 88000000 + idx,
+                "handle": src_prod["handle"],
+                "status": "draft",
+                "variants": [{"id": 99000 + idx, "sku": "SKU-SYNC-001", "inventory_item_id": 66000 + idx}],
+                "images": src_prod["images"],
+            }
+            t.client.get_product_by_id.return_value = dest_prod
+            t.client.rest.return_value = _mock_response(200, {"product": dest_prod})
+
+        res = self.engine.handle_webhook("products/update", src_prod, webhook_id="wh-3store-draft-edit-1")
+        self.assertEqual(res["status"], "success")
+        for idx, t in enumerate((self.t_omni, self.t_one, self.t_pre), 1):
+            self.assertEqual(res["targets"][t.key]["dest_status"], "draft")
+            sent_body = t.client.rest.call_args[1]["json_body"]["product"]
+            self.assertEqual(sent_body["status"], "draft")
+            self.assertEqual(sent_body["variants"][0]["price"], "66000000.00")
+            t.client.set_inventory_available.assert_called_once_with(66000 + idx, 770000 + idx, 1)
 
     def test_fault_isolation_one_store_fails_other_two_succeed(self):
         src_prod = _sample_source_product(status="active", tags="Men", product_type="Watches", inv_qty=1)
@@ -284,7 +313,7 @@ class TestShopifyMultiStoreSync(unittest.TestCase):
         self.assertEqual(sent_body["variants"][0]["id"], 99001)
 
     def test_duplicate_webhook_delivery_is_ignored(self):
-        src_prod = _sample_source_product(status="draft")
+        src_prod = _sample_source_product(status="archived")
         r1 = self.engine.handle_webhook("products/create", src_prod, webhook_id="wh-dup-999")
         r2 = self.engine.handle_webhook("products/create", src_prod, webhook_id="wh-dup-999")
         self.assertEqual(r1["status"], "skipped")

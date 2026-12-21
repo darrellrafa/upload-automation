@@ -991,6 +991,8 @@ class ShopifySyncEngine:
                 elif sv.get("inventory_item_id"):
                     target_qty = self.source.get_total_available_inventory(sv["inventory_item_id"])
 
+            if target_qty == 0:
+                target.client.zero_all_inventory_for_item(dest_inv_id)
             target.client.set_inventory_available(dest_inv_id, dest_loc_id, target_qty)
             results.append({"sku": dv.get("sku", ""), "available": target_qty})
         return results
@@ -1032,13 +1034,13 @@ class ShopifySyncEngine:
             })
             return {"target": target.key, "status": "success", "action": "draft_ineligible", "dest_product_id": dest_id, "sku": sku, "inventory": inv_res}
 
-        # Jika produk di IDWX berstatus DRAFT / ARCHIVED
-        if src_status != "active":
+        # Jika produk di IDWX berstatus ARCHIVED (di luar active & draft)
+        if src_status not in ("active", "draft"):
             if not existing_dest:
                 return {
                     "target": target.key,
                     "status": "skipped",
-                    "action": "skip_inactive_unmapped",
+                    "action": "skip_archived_unmapped",
                     "sku": sku,
                     "message": f"Produk '{title}' berstatus {src_status} dan belum ada di {target.key}.",
                 }
@@ -1058,7 +1060,10 @@ class ShopifySyncEngine:
             })
             return {"target": target.key, "status": "success", "action": "draft_and_zero", "dest_product_id": dest_id, "sku": sku, "inventory": inv_res}
 
-        # Produk ACTIVE & Eligible -> UPDATE jika sudah ada
+        is_active_status = (src_status == "active")
+        dest_status_str = "active" if is_active_status else "draft"
+
+        # Produk ACTIVE atau DRAFT (Eligible) -> UPDATE jika sudah ada di toko tujuan
         if existing_dest:
             dest_id = str(existing_dest["id"])
             prev_img_sig = (mapped_entry or {}).get("last_image_sig", "")
@@ -1075,14 +1080,14 @@ class ShopifySyncEngine:
             payload["product"]["id"] = int(dest_id)
 
             if dry_run:
-                return {"target": target.key, "status": "dry_run", "action": "update", "dest_product_id": dest_id, "sku": sku, "image_sync": need_image_sync}
+                return {"target": target.key, "status": "dry_run", "action": "update", "dest_product_id": dest_id, "sku": sku, "dest_status": dest_status_str, "image_sync": need_image_sync}
 
             res = target.client.rest("PUT", f"products/{dest_id}.json", json_body=payload, timeout=45)
             if res.status_code != 200:
                 return {"target": target.key, "status": "error", "action": "update", "dest_product_id": dest_id, "sku": sku, "message": f"HTTP {res.status_code}: {res.text[:200]}"}
 
             updated_dest = res.json().get("product") or existing_dest
-            if (existing_dest.get("status") or "").lower() != "active":
+            if is_active_status and (existing_dest.get("status") or "").lower() != "active":
                 self._apply_category_and_publications(target, dest_id, is_active=True)
             inv_res = self._sync_inventory_for_variants(target, source_product, updated_dest, force_zero=False)
 
@@ -1090,14 +1095,14 @@ class ShopifySyncEngine:
                 "dest_product_id": dest_id,
                 "sku": sku,
                 "handle": updated_dest.get("handle") or source_product.get("handle", ""),
-                "status": "active",
+                "status": dest_status_str,
                 "category": category,
                 "last_image_sig": img_sig,
                 "last_synced_at": datetime.now(WIB).isoformat(),
             })
-            return {"target": target.key, "status": "success", "action": "updated", "dest_product_id": dest_id, "sku": sku, "image_synced": need_image_sync, "inventory": inv_res}
+            return {"target": target.key, "status": "success", "action": "updated", "dest_product_id": dest_id, "sku": sku, "dest_status": dest_status_str, "image_synced": need_image_sync, "inventory": inv_res}
 
-        # Produk ACTIVE & Eligible -> CREATE baru
+        # Produk ACTIVE atau DRAFT (Eligible) -> CREATE baru di toko tujuan
         payload = build_destination_product_payload(
             source_product,
             include_images=True,
@@ -1105,7 +1110,7 @@ class ShopifySyncEngine:
             existing_dest_product=None,
         )
         if dry_run:
-            return {"target": target.key, "status": "dry_run", "action": "create", "sku": sku, "title": title, "category": category}
+            return {"target": target.key, "status": "dry_run", "action": "create", "sku": sku, "title": title, "category": category, "dest_status": dest_status_str}
 
         res = target.client.rest("POST", "products.json", json_body=payload, timeout=60)
         if res.status_code != 201:
@@ -1115,18 +1120,18 @@ class ShopifySyncEngine:
         dest_id = str(created_dest.get("id") or "")
         inv_res = []
         if dest_id:
-            self._apply_category_and_publications(target, dest_id, is_active=True)
+            self._apply_category_and_publications(target, dest_id, is_active=is_active_status)
             inv_res = self._sync_inventory_for_variants(target, source_product, created_dest, force_zero=False)
             set_target_sync_entry(target.key, src_id, {
                 "dest_product_id": dest_id,
                 "sku": sku,
                 "handle": created_dest.get("handle") or source_product.get("handle", ""),
-                "status": "active",
+                "status": dest_status_str,
                 "category": category,
                 "last_image_sig": img_sig,
                 "last_synced_at": datetime.now(WIB).isoformat(),
             })
-        return {"target": target.key, "status": "success", "action": "created", "dest_product_id": dest_id, "sku": sku, "category": category, "inventory": inv_res}
+        return {"target": target.key, "status": "success", "action": "created", "dest_product_id": dest_id, "sku": sku, "category": category, "dest_status": dest_status_str, "inventory": inv_res}
 
     def sync_product(self, source_product, fetch_seo=True, dry_run=False, target_filter=None):
         """
@@ -1155,7 +1160,7 @@ class ShopifySyncEngine:
         src_status = (source_product.get("status") or "").strip().lower()
         seo_meta = (
             self.source.get_product_seo_metafields(src_id)
-            if (fetch_seo and eligible and src_status == "active" and src_id)
+            if (fetch_seo and eligible and src_status in ("active", "draft") and src_id)
             else {}
         )
 
