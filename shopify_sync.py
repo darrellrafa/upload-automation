@@ -488,7 +488,7 @@ class ShopifyClient:
         """Mengambil semua produk (active, draft, archived) untuk pemetaan migrasi link-existing."""
         products = []
         next_url = f"{self.base_rest_url}/products.json"
-        params = {"limit": 250, "status": "any"}
+        params = {"limit": 250, "status": "active,draft,archived"}
         if fields:
             params["fields"] = fields
         while next_url:
