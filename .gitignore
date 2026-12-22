@@ -11,6 +11,8 @@
 processed_skus.json
 processed_urls.json
 pending_youtube_queue.json
+upload_checkpoints.json
+*.lock
 processed_*.json
 active_*.json
 state/

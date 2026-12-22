@@ -11,8 +11,18 @@ import shutil
 import random
 from datetime import datetime, timezone, timedelta
 
+try:
+    import fcntl
+except ImportError:
+    fcntl = None
+
 # Definisikan Zona Waktu WIB (UTC+7)
 WIB = timezone(timedelta(hours=7))
+BASE_DIR = os.path.dirname(os.path.abspath(__file__))
+PROCESSED_URLS_FILE = os.path.join(BASE_DIR, "processed_urls.json")
+PROCESSED_SKUS_FILE = os.path.join(BASE_DIR, "processed_skus.json")
+UPLOAD_CHECKPOINTS_FILE = os.path.join(BASE_DIR, "upload_checkpoints.json")
+UPLOAD_LOCK_FILE = os.path.join(BASE_DIR, "upload_automation.lock")
 from urllib.parse import urlparse
 
 # Library Google API dengan metode Refresh Token
@@ -266,7 +276,8 @@ SHOPIFY_TOKEN_EXPIRY = 0
 HEADERS_SHOPIFY = {
     "Content-Type": "application/json"
 }
-ensure_shopify_token(force_refresh=True)
+if os.getenv("UPLOAD_AUTOMATION_SKIP_INIT", "").strip().lower() not in ("1", "true", "yes"):
+    ensure_shopify_token(force_refresh=True)
 
 GRAPHQL_URL = f"https://{SHOPIFY_STORE_NAME}.myshopify.com/admin/api/{API_VERSION}/graphql.json"
 SHOPIFY_UPLOAD_ENDPOINT = f"https://{SHOPIFY_STORE_NAME}.myshopify.com/admin/api/{API_VERSION}/products.json"
@@ -462,11 +473,303 @@ def prepare_image_payloads(raw_image_urls, clean_title):
     return image_payloads, alt_text_rapi
 
 # Variabel Global Database Shopify
-LOCATION_ID_BLOK_M = get_target_location(PRIMARY_STORE_LOCATION_NAME, fallback_names=PRIMARY_STORE_LOCATION_FALLBACKS)
-LOCATION_ID_OWNER = get_target_location("OWNER (S)")
-CATEGORY_ID = get_category_id()
-EXISTING_SKUS, EXISTING_HANDLES = get_existing_data()
+if os.getenv("UPLOAD_AUTOMATION_SKIP_INIT", "").strip().lower() in ("1", "true", "yes"):
+    LOCATION_ID_BLOK_M = None
+    LOCATION_ID_OWNER = None
+    CATEGORY_ID = None
+    EXISTING_SKUS, EXISTING_HANDLES = set(), set()
+else:
+    LOCATION_ID_BLOK_M = get_target_location(PRIMARY_STORE_LOCATION_NAME, fallback_names=PRIMARY_STORE_LOCATION_FALLBACKS)
+    LOCATION_ID_OWNER = get_target_location("OWNER (S)")
+    CATEGORY_ID = get_category_id()
+    EXISTING_SKUS, EXISTING_HANDLES = get_existing_data()
 LAST_SYNC_DATE = datetime.now(WIB).strftime("%Y-%m-%d")
+
+
+# ==========================================
+# 3B. CRASH RECOVERY CHECKPOINT & ANTI-DUPLIKAT SERVER RESTART
+# ==========================================
+def _save_json_atomic(filepath, data):
+    """Menulis file JSON secara atomik (tmp + fsync + os.replace) agar tidak korup saat server mati mendadak."""
+    target_path = os.path.abspath(filepath)
+    parent = os.path.dirname(target_path)
+    if parent:
+        os.makedirs(parent, exist_ok=True)
+    tmp_path = f"{target_path}.tmp.{os.getpid()}"
+    with open(tmp_path, "w", encoding="utf-8") as f:
+        json.dump(data, f, indent=2, ensure_ascii=False)
+        f.flush()
+        try:
+            os.fsync(f.fileno())
+        except OSError:
+            pass
+    os.replace(tmp_path, target_path)
+
+
+def load_upload_checkpoints(filepath=None):
+    path = filepath or UPLOAD_CHECKPOINTS_FILE
+    if os.path.exists(path):
+        try:
+            with open(path, "r", encoding="utf-8") as f:
+                data = json.load(f)
+                if isinstance(data, dict):
+                    return data
+        except Exception:
+            pass
+    return {}
+
+
+def get_upload_checkpoint(url, filepath=None):
+    return dict(load_upload_checkpoints(filepath=filepath).get(url) or {})
+
+
+def set_upload_checkpoint(url, updates, filepath=None):
+    if not url:
+        return
+    path = filepath or UPLOAD_CHECKPOINTS_FILE
+    data = load_upload_checkpoints(filepath=path)
+    now_dt = datetime.now(WIB)
+    # Bersihkan entri lama (> 14 hari) agar file tetap ringan
+    pruned = {}
+    for k, v in data.items():
+        if not isinstance(v, dict):
+            continue
+        ts_str = v.get("updated_at") or v.get("started_at") or ""
+        keep = True
+        if ts_str:
+            try:
+                dt = datetime.fromisoformat(ts_str.replace("Z", "+00:00"))
+                if dt.tzinfo is None:
+                    dt = dt.replace(tzinfo=WIB)
+                if (now_dt - dt).total_seconds() > 14 * 86400:
+                    keep = False
+            except Exception:
+                pass
+        if keep:
+            pruned[k] = v
+
+    entry = dict(pruned.get(url) or {})
+    entry.update(updates)
+    entry["updated_at"] = now_dt.isoformat()
+    if "started_at" not in entry:
+        entry["started_at"] = now_dt.isoformat()
+    pruned[url] = entry
+    try:
+        _save_json_atomic(path, pruned)
+    except Exception as e:
+        print(f"   ⚠️ Gagal menyimpan upload checkpoint: {e}")
+
+
+def _normalize_title_tokens(title):
+    cleaned = re.sub(r'[^a-z0-9\s]', ' ', (title or '').lower())
+    return {tok for tok in cleaned.split() if len(tok) >= 2}
+
+
+def _titles_look_same(title_a, title_b):
+    toks_a = _normalize_title_tokens(title_a)
+    toks_b = _normalize_title_tokens(title_b)
+    if not toks_a or not toks_b:
+        return False
+    overlap = len(toks_a & toks_b)
+    return (overlap / max(1, min(len(toks_a), len(toks_b)))) >= 0.6
+
+
+def _fetch_shopify_product_by_id(product_id):
+    if not product_id:
+        return None
+    ensure_shopify_token()
+    url = f"https://{SHOPIFY_STORE_NAME}.myshopify.com/admin/api/{API_VERSION}/products/{product_id}.json"
+    try:
+        res = requests.get(url, headers=HEADERS_SHOPIFY, timeout=30)
+        if res.status_code == 401:
+            ensure_shopify_token(force_refresh=True)
+            res = requests.get(url, headers=HEADERS_SHOPIFY, timeout=30)
+        if res.status_code == 200:
+            return res.json().get("product")
+    except Exception as e:
+        print(f"   ⚠️ Gagal mengambil produk Shopify ID {product_id}: {e}")
+    return None
+
+
+def find_resumable_shopify_product(url, base_sku, expected_title="", max_age_hours=24):
+    """
+    Mencegah upload ganda & pembuatan SKU counter (-1) saat server PythonAnywhere
+    sempat mati/restart di tengah proses upload:
+    1. Cek upload_checkpoints.json: jika URL ini sudah pernah membuat produk di Shopify
+       (shopify_product_id tercatat), langsung ambil produk tsb untuk dilanjutkan (resume).
+    2. Cek live ke Shopify GraphQL berdasarkan base_sku: jika baru saja ada produk ACTIVE
+       dengan SKU persis == base_sku yang dibuat dalam <= max_age_hours (24 jam) dan
+       judulnya cocok ATAU stoknya masih 0 ATAU checkpoint berstatus in_progress,
+       berarti itu produk dari upload sebelumnya yang terputus di tengah jalan!
+       (Produk lama > 24 jam atau berstatus DRAFT/ARCHIVED tetap dianggap barang lama
+       sehingga re-stock legitimate tetap bisa memakai counter -1.)
+    """
+    cp = get_upload_checkpoint(url)
+    cp_prod_id = cp.get("shopify_product_id")
+    if cp_prod_id:
+        existing = _fetch_shopify_product_by_id(cp_prod_id)
+        if existing:
+            return existing
+
+    clean_sku = (base_sku or "").strip()
+    if not clean_sku:
+        return None
+
+    ensure_shopify_token()
+    safe_q = clean_sku.replace('"', '\\"')
+    gql = (
+        f'{{ products(first: 10, query: "sku:\\"{safe_q}\\"") {{ '
+        f'edges {{ node {{ id title handle status createdAt totalInventory '
+        f'variants(first: 5) {{ edges {{ node {{ id sku }} }} }} }} }} }} }}'
+    )
+    try:
+        res = requests.post(GRAPHQL_URL, headers=HEADERS_SHOPIFY, json={"query": gql}, timeout=30)
+        if res.status_code == 401:
+            ensure_shopify_token(force_refresh=True)
+            res = requests.post(GRAPHQL_URL, headers=HEADERS_SHOPIFY, json={"query": gql}, timeout=30)
+        if res.status_code != 200:
+            return None
+        edges = (res.json().get("data") or {}).get("products", {}).get("edges", [])
+    except Exception as e:
+        print(f"   ⚠️ Gagal cek produk Shopify terbaru untuk recovery SKU '{clean_sku}': {e}")
+        return None
+
+    now_utc = datetime.now(timezone.utc)
+    is_cp_in_progress = (cp.get("status") == "in_progress")
+
+    for edge in edges:
+        node = edge.get("node") or {}
+        if (node.get("status") or "").upper() != "ACTIVE":
+            continue
+
+        # Wajib SKU cocok persis dengan base_sku (case-insensitive)
+        exact_sku_match = False
+        for ve in (node.get("variants") or {}).get("edges", []):
+            v_sku = ((ve.get("node") or {}).get("sku") or "").strip()
+            if v_sku.upper() == clean_sku.upper():
+                exact_sku_match = True
+                break
+        if not exact_sku_match:
+            continue
+
+        created_str = (node.get("createdAt") or "").strip()
+        age_hours = None
+        if created_str:
+            try:
+                created_dt = datetime.fromisoformat(created_str.replace("Z", "+00:00"))
+                if created_dt.tzinfo is None:
+                    created_dt = created_dt.replace(tzinfo=timezone.utc)
+                age_hours = (now_utc - created_dt).total_seconds() / 3600.0
+            except Exception:
+                age_hours = None
+
+        if age_hours is None or age_hours > max_age_hours:
+            continue
+
+        title_match = _titles_look_same(node.get("title", ""), expected_title)
+        zero_stock = int(node.get("totalInventory") or 0) == 0
+        if title_match or zero_stock or is_cp_in_progress:
+            gid = str(node.get("id") or "")
+            num_id = gid.rsplit("/", 1)[-1] if "/" in gid else gid
+            if num_id.isdigit():
+                existing = _fetch_shopify_product_by_id(num_id)
+                if existing:
+                    return existing
+    return None
+
+
+def set_shopify_inventory_reliable(inventory_item_id, location_id, available=1):
+    """Menyetel stok Shopify dengan retry & auto-connect agar tidak pernah tertinggal di 0."""
+    if not inventory_item_id or not location_id:
+        return False
+    ensure_shopify_token()
+    inv_url = f"https://{SHOPIFY_STORE_NAME}.myshopify.com/admin/api/{API_VERSION}/inventory_levels/set.json"
+    connect_url = f"https://{SHOPIFY_STORE_NAME}.myshopify.com/admin/api/{API_VERSION}/inventory_levels/connect.json"
+    payload = {
+        "location_id": int(location_id),
+        "inventory_item_id": int(inventory_item_id),
+        "available": max(0, int(available)),
+    }
+    last_err = ""
+    for attempt in range(3):
+        try:
+            res = requests.post(inv_url, headers=HEADERS_SHOPIFY, json=payload, timeout=30)
+            if res.status_code == 401:
+                ensure_shopify_token(force_refresh=True)
+                res = requests.post(inv_url, headers=HEADERS_SHOPIFY, json=payload, timeout=30)
+            if res.status_code == 200:
+                return True
+            last_err = f"HTTP {res.status_code}: {res.text[:150]}"
+            if res.status_code == 422 and attempt < 2:
+                requests.post(
+                    connect_url,
+                    headers=HEADERS_SHOPIFY,
+                    json={"location_id": int(location_id), "inventory_item_id": int(inventory_item_id)},
+                    timeout=30,
+                )
+        except Exception as e:
+            last_err = str(e)
+        if attempt < 2:
+            time.sleep(1.0 * (attempt + 1))
+    print(f"   ⚠️ Gagal set stok item {inventory_item_id} di lokasi {location_id} -> {available}: {last_err}")
+    return False
+
+
+def post_shopify_product_with_recovery(url, base_sku, expected_title, product_payload, sku):
+    """
+    Mengunggah produk baru ke Shopify dengan write-ahead checkpoint & recovery otomatis:
+    - Menulis checkpoint 'in_progress' SEBELUM POST products.json.
+    - Jika koneksi timeout/putus saat POST, otomatis cek ke Shopify apakah produk
+      sebenarnya sudah terbuat sebelum mengembalikan gagal.
+    - Begitu HTTP 201 diterima, SEGERA mencatat shopify_product_id ke upload_checkpoints.json
+      agar jika server mati 1 detik kemudian, restart berikutnya akan RESUME (bukan double upload -1).
+    """
+    set_upload_checkpoint(url, {
+        "status": "in_progress",
+        "base_sku": base_sku,
+        "shopify_sku": sku,
+    })
+
+    shopify_res = None
+    try:
+        shopify_res = requests.post(SHOPIFY_UPLOAD_ENDPOINT, headers=HEADERS_SHOPIFY, json=product_payload, timeout=60)
+        if shopify_res.status_code == 401:
+            print("   ⚠️ Token Shopify expired (401). Meminta token baru dan mengulang upload...")
+            ensure_shopify_token(force_refresh=True)
+            shopify_res = requests.post(SHOPIFY_UPLOAD_ENDPOINT, headers=HEADERS_SHOPIFY, json=product_payload, timeout=60)
+    except requests.RequestException as e:
+        print(f"   ⚠️ Koneksi terputus saat POST produk ({e}). Mengecek apakah produk sebenarnya sudah masuk ke Shopify...")
+        recovered = find_resumable_shopify_product(url, base_sku or sku, expected_title=expected_title)
+        if recovered:
+            rec_id = recovered["id"]
+            rec_sku = ((recovered.get("variants") or [{}])[0].get("sku") or sku).strip()
+            set_upload_checkpoint(url, {
+                "status": "created_on_shopify",
+                "base_sku": base_sku,
+                "shopify_sku": rec_sku,
+                "shopify_product_id": rec_id,
+                "handle": recovered.get("handle", ""),
+            })
+            print(f"   ♻️ Recovery sukses! Produk sudah masuk ke Shopify (ID: {rec_id}, SKU: {rec_sku}). Melanjutkan finalisasi...")
+            return recovered, rec_sku, True
+        raise
+
+    if shopify_res.status_code == 201:
+        prod_data = shopify_res.json()['product']
+        new_id = prod_data['id']
+        inv_id = (prod_data.get('variants') or [{}])[0].get('inventory_item_id')
+        set_upload_checkpoint(url, {
+            "status": "created_on_shopify",
+            "base_sku": base_sku,
+            "shopify_sku": sku,
+            "shopify_product_id": new_id,
+            "inventory_item_id": inv_id,
+            "handle": prod_data.get("handle", ""),
+        })
+        return prod_data, sku, False
+
+    print(f"   ❌ Gagal mengunggah ke Shopify (HTTP {shopify_res.status_code}). Error: {shopify_res.text}")
+    return None, sku, False
 
 def ensure_shopify_metadata(force_resync=False):
     global LOCATION_ID_BLOK_M, LOCATION_ID_OWNER, CATEGORY_ID, EXISTING_SKUS, EXISTING_HANDLES
@@ -743,11 +1046,6 @@ def process_notsync(blogger_service, urls):
             if sku_match:
                 base_sku = sku_match.group(1)
                 sku = base_sku
-                counter = 1
-                while sku in EXISTING_SKUS:
-                    sku = f"{base_sku}-{counter}"
-                    counter += 1
-                EXISTING_SKUS.add(sku)
 
             # --- EKSTRAKSI HARGA & TAHUN ---
             price = "0"
@@ -783,36 +1081,43 @@ def process_notsync(blogger_service, urls):
             seo_page_title = f"{clean_title} ({year})" if year else clean_title
             display_title = strip_brand_from_title(clean_title, vendor=vendor, matched_keyword=matched_keyword)
 
-            custom_handle = buat_handle_url(clean_title, year, EXISTING_HANDLES)
+            resumed_prod = find_resumable_shopify_product(url, base_sku, expected_title=display_title)
+            if resumed_prod:
+                prod_data = resumed_prod
+                sku = ((prod_data.get('variants') or [{}])[0].get('sku') or base_sku).strip()
+                custom_handle = prod_data.get('handle') or buat_handle_url(clean_title, year, EXISTING_HANDLES)
+                if sku:
+                    EXISTING_SKUS.add(sku)
+                set_upload_checkpoint(url, {"status": "created_on_shopify", "base_sku": base_sku, "shopify_sku": sku, "shopify_product_id": prod_data['id']})
+                print(f"   ♻️ Recovery (NotSync): Produk sudah ada di Shopify (ID: {prod_data['id']}, SKU: {sku}). Melanjutkan finalisasi tanpa duplikat!")
+            else:
+                if base_sku:
+                    counter = 1
+                    while sku in EXISTING_SKUS:
+                        sku = f"{base_sku}-{counter}"
+                        counter += 1
+                    EXISTING_SKUS.add(sku)
+                custom_handle = buat_handle_url(clean_title, year, EXISTING_HANDLES)
+                print(f"   ✅ Data siap: {vendor} | SKU: {sku} | Harga: Rp {price} | Handle: {custom_handle}")
 
-            print(f"   ✅ Data siap: {vendor} | SKU: {sku} | Harga: Rp {price} | Handle: {custom_handle}")
-
-            # --- UPLOAD KE SHOPIFY ---
-            variant_payload = {
-                "price": price, "sku": sku, "requires_shipping": True, "grams": 3000,
-                "weight_unit": "kg", "inventory_management": "shopify", "inventory_policy": "deny", "fulfillment_service": "manual"
-            }
-
-            product_payload = {
-                "product": {
-                    "title": display_title, "body_html": final_description_html, "vendor": vendor,
-                    "tags": ", ".join(tags_list), "handle": custom_handle, "status": "active",
-                    "published": True, "published_scope": "global", "variants": [variant_payload],
-                    "images": image_urls,
-                    "metafields": [{"namespace": "global", "key": "title_tag", "value": seo_page_title[:70], "type": "single_line_text_field"}]
+                # --- UPLOAD KE SHOPIFY ---
+                variant_payload = {
+                    "price": price, "sku": sku, "requires_shipping": True, "grams": 3000,
+                    "weight_unit": "kg", "inventory_management": "shopify", "inventory_policy": "deny", "fulfillment_service": "manual"
                 }
-            }
 
-            shopify_res = requests.post(SHOPIFY_UPLOAD_ENDPOINT, headers=HEADERS_SHOPIFY, json=product_payload, timeout=60)
+                product_payload = {
+                    "product": {
+                        "title": display_title, "body_html": final_description_html, "vendor": vendor,
+                        "tags": ", ".join(tags_list), "handle": custom_handle, "status": "active",
+                        "published": True, "published_scope": "global", "variants": [variant_payload],
+                        "images": image_urls,
+                        "metafields": [{"namespace": "global", "key": "title_tag", "value": seo_page_title[:70], "type": "single_line_text_field"}]
+                    }
+                }
+                prod_data, sku, _ = post_shopify_product_with_recovery(url, base_sku, display_title, product_payload, sku)
 
-            # Jika 401 Unauthorized, refresh token dan coba lagi sekali
-            if shopify_res.status_code == 401:
-                print("   ⚠️ Token Shopify expired (401). Meminta token baru dan mengulang upload...")
-                ensure_shopify_token(force_refresh=True)
-                shopify_res = requests.post(SHOPIFY_UPLOAD_ENDPOINT, headers=HEADERS_SHOPIFY, json=product_payload, timeout=60)
-
-            if shopify_res.status_code == 201:
-                prod_data = shopify_res.json()['product']
+            if prod_data:
                 new_id = prod_data['id']
                 graphql_product_id = f"gid://shopify/Product/{new_id}"
                 print(f"   🎉 Sukses diunggah! Product ID: {new_id}")
@@ -835,13 +1140,12 @@ def process_notsync(blogger_service, urls):
                         mutation_pub = "mutation publishablePublish($id: ID!, $input: [PublicationInput!]!) { publishablePublish(id: $id, input: $input) { userErrors { message } } }"
                         requests.post(GRAPHQL_URL, headers=HEADERS_SHOPIFY, json={"query": mutation_pub, "variables": {"id": graphql_product_id, "input": pub_inputs}}, timeout=30)
 
+                ensure_shopify_metadata()
                 if LOCATION_ID_BLOK_M:
-                    inv_url = f"https://{SHOPIFY_STORE_NAME}.myshopify.com/admin/api/{API_VERSION}/inventory_levels/set.json"
-                    requests.post(inv_url, headers=HEADERS_SHOPIFY, json={"location_id": LOCATION_ID_BLOK_M, "inventory_item_id": prod_data['variants'][0]['inventory_item_id'], "available": 1}, timeout=30)
+                    set_shopify_inventory_reliable(prod_data['variants'][0]['inventory_item_id'], LOCATION_ID_BLOK_M, available=1)
 
+                set_upload_checkpoint(url, {"status": "completed", "base_sku": base_sku, "shopify_sku": sku, "shopify_product_id": new_id})
                 success_urls.append(url)
-            else:
-                print(f"   ❌ Gagal mengunggah. Error: {shopify_res.text}")
 
         except Exception as e:
             print(f"   ❌ Error saat memproses {url}: {e}")
@@ -902,11 +1206,6 @@ def process_twp(blogger_service, urls):
             if sku_match:
                 base_sku = sku_match.group(1)
                 sku = base_sku
-                counter = 1
-                while sku in EXISTING_SKUS:
-                    sku = f"{base_sku}-{counter}"
-                    counter += 1
-                EXISTING_SKUS.add(sku)
 
             # --- EKSTRAKSI HARGA & TAHUN ---
             price = "0"
@@ -942,36 +1241,43 @@ def process_twp(blogger_service, urls):
             seo_page_title = f"{clean_title} ({year})" if year else clean_title
             display_title = strip_brand_from_title(clean_title, vendor=vendor, matched_keyword=matched_keyword)
 
-            custom_handle = buat_handle_url(clean_title, year, EXISTING_HANDLES)
+            resumed_prod = find_resumable_shopify_product(url, base_sku, expected_title=display_title)
+            if resumed_prod:
+                prod_data = resumed_prod
+                sku = ((prod_data.get('variants') or [{}])[0].get('sku') or base_sku).strip()
+                custom_handle = prod_data.get('handle') or buat_handle_url(clean_title, year, EXISTING_HANDLES)
+                if sku:
+                    EXISTING_SKUS.add(sku)
+                set_upload_checkpoint(url, {"status": "created_on_shopify", "base_sku": base_sku, "shopify_sku": sku, "shopify_product_id": prod_data['id']})
+                print(f"   ♻️ Recovery (TWP): Produk sudah ada di Shopify (ID: {prod_data['id']}, SKU: {sku}). Melanjutkan finalisasi tanpa duplikat!")
+            else:
+                if base_sku:
+                    counter = 1
+                    while sku in EXISTING_SKUS:
+                        sku = f"{base_sku}-{counter}"
+                        counter += 1
+                    EXISTING_SKUS.add(sku)
+                custom_handle = buat_handle_url(clean_title, year, EXISTING_HANDLES)
+                print(f"   ✅ Data siap: {vendor} | SKU: {sku} | Harga: Rp {price} | Handle: {custom_handle}")
 
-            print(f"   ✅ Data siap: {vendor} | SKU: {sku} | Harga: Rp {price} | Handle: {custom_handle}")
-
-            # --- UPLOAD KE SHOPIFY ---
-            variant_payload = {
-                "price": price, "sku": sku, "requires_shipping": True, "grams": 3000,
-                "weight_unit": "kg", "inventory_management": "shopify", "inventory_policy": "deny", "fulfillment_service": "manual"
-            }
-
-            product_payload = {
-                "product": {
-                    "title": display_title, "body_html": final_description_html, "vendor": vendor,
-                    "tags": ", ".join(tags_list), "handle": custom_handle, "status": "active",
-                    "published": True, "published_scope": "global", "variants": [variant_payload],
-                    "images": image_urls,
-                    "metafields": [{"namespace": "global", "key": "title_tag", "value": seo_page_title[:70], "type": "single_line_text_field"}]
+                # --- UPLOAD KE SHOPIFY ---
+                variant_payload = {
+                    "price": price, "sku": sku, "requires_shipping": True, "grams": 3000,
+                    "weight_unit": "kg", "inventory_management": "shopify", "inventory_policy": "deny", "fulfillment_service": "manual"
                 }
-            }
 
-            shopify_res = requests.post(SHOPIFY_UPLOAD_ENDPOINT, headers=HEADERS_SHOPIFY, json=product_payload, timeout=60)
+                product_payload = {
+                    "product": {
+                        "title": display_title, "body_html": final_description_html, "vendor": vendor,
+                        "tags": ", ".join(tags_list), "handle": custom_handle, "status": "active",
+                        "published": True, "published_scope": "global", "variants": [variant_payload],
+                        "images": image_urls,
+                        "metafields": [{"namespace": "global", "key": "title_tag", "value": seo_page_title[:70], "type": "single_line_text_field"}]
+                    }
+                }
+                prod_data, sku, _ = post_shopify_product_with_recovery(url, base_sku, display_title, product_payload, sku)
 
-            # Jika 401 Unauthorized, refresh token dan coba lagi sekali
-            if shopify_res.status_code == 401:
-                print("   ⚠️ Token Shopify expired (401). Meminta token baru dan mengulang upload...")
-                ensure_shopify_token(force_refresh=True)
-                shopify_res = requests.post(SHOPIFY_UPLOAD_ENDPOINT, headers=HEADERS_SHOPIFY, json=product_payload, timeout=60)
-
-            if shopify_res.status_code == 201:
-                prod_data = shopify_res.json()['product']
+            if prod_data:
                 new_id = prod_data['id']
                 graphql_product_id = f"gid://shopify/Product/{new_id}"
                 print(f"   🎉 Sukses diunggah! Product ID: {new_id}")
@@ -994,13 +1300,12 @@ def process_twp(blogger_service, urls):
                         mutation_pub = "mutation publishablePublish($id: ID!, $input: [PublicationInput!]!) { publishablePublish(id: $id, input: $input) { userErrors { message } } }"
                         requests.post(GRAPHQL_URL, headers=HEADERS_SHOPIFY, json={"query": mutation_pub, "variables": {"id": graphql_product_id, "input": pub_inputs}}, timeout=30)
 
+                ensure_shopify_metadata()
                 if LOCATION_ID_BLOK_M:
-                    inv_url = f"https://{SHOPIFY_STORE_NAME}.myshopify.com/admin/api/{API_VERSION}/inventory_levels/set.json"
-                    requests.post(inv_url, headers=HEADERS_SHOPIFY, json={"location_id": LOCATION_ID_BLOK_M, "inventory_item_id": prod_data['variants'][0]['inventory_item_id'], "available": 1}, timeout=30)
+                    set_shopify_inventory_reliable(prod_data['variants'][0]['inventory_item_id'], LOCATION_ID_BLOK_M, available=1)
 
+                set_upload_checkpoint(url, {"status": "completed", "base_sku": base_sku, "shopify_sku": sku, "shopify_product_id": new_id})
                 success_urls.append(url)
-            else:
-                print(f"   ❌ Gagal mengunggah. Error: {shopify_res.text}")
 
         except Exception as e:
             print(f"   ❌ Error saat memproses {url}: {e}")
@@ -1089,7 +1394,6 @@ def process_photo_studio(blogger_service, urls):
             soup = BeautifulSoup(raw_html, 'html.parser')
 
             raw_image_urls = extract_high_res_images(soup)
-            image_urls, alt_text_rapi = prepare_image_payloads(raw_image_urls, clean_title)
             first_image_url = raw_image_urls[0] if raw_image_urls else ""
 
             for br in soup.find_all("br"): br.replace_with("\n")
@@ -1103,16 +1407,8 @@ def process_photo_studio(blogger_service, urls):
             if sku_match:
                 base_sku = sku_match.group(1)
                 sku = base_sku
-                if sku in EXISTING_SKUS:
-                    counter = 1
-                    while f"{base_sku}-{counter}" in EXISTING_SKUS: counter += 1
-                    sku = f"{base_sku}-{counter}"
-                EXISTING_SKUS.add(sku)
                 owner_match = re.search(r'Code:\s*[\w\-\/]+\s*\((.*?)\)', body_text, re.IGNORECASE)
                 if owner_match: owner = owner_match.group(1).strip()
-
-
-            custom_handle = buat_handle_url(clean_title, year, EXISTING_HANDLES)
 
             ref_match = re.search(r'Ref\.\s*([^\n]+)', body_text, re.IGNORECASE)
             if ref_match: reference = ref_match.group(1).strip()
@@ -1150,41 +1446,54 @@ def process_photo_studio(blogger_service, urls):
             else:
                 final_description_html = f"<p>{desc_lines[0] if desc_lines else ''}</p>" + youtube_embed_placeholder
 
-            print(f"   ✅ Data siap: {vendor} | SKU: {sku} | Harga: Rp {price} | Handle: {custom_handle}")
+            # Cek crash recovery SEBELUM membuat SKU counter -1 atau POST produk baru!
+            resumed_prod = find_resumable_shopify_product(url, base_sku, expected_title=short_display_title)
+            if resumed_prod:
+                prod_data = resumed_prod
+                sku = ((prod_data.get('variants') or [{}])[0].get('sku') or base_sku).strip()
+                custom_handle = prod_data.get('handle') or buat_handle_url(clean_title, year, EXISTING_HANDLES)
+                if sku:
+                    EXISTING_SKUS.add(sku)
+                set_upload_checkpoint(url, {"status": "created_on_shopify", "base_sku": base_sku, "shopify_sku": sku, "shopify_product_id": prod_data['id']})
+                print(f"   ♻️ Recovery (Photo Studio): Produk sudah ada di Shopify (ID: {prod_data['id']}, SKU: {sku}) dari upload sebelumnya yang terputus. Melanjutkan finalisasi tanpa membuat SKU -1!")
+            else:
+                if base_sku:
+                    if sku in EXISTING_SKUS:
+                        counter = 1
+                        while f"{base_sku}-{counter}" in EXISTING_SKUS: counter += 1
+                        sku = f"{base_sku}-{counter}"
+                    EXISTING_SKUS.add(sku)
+                custom_handle = buat_handle_url(clean_title, year, EXISTING_HANDLES)
+                image_urls, alt_text_rapi = prepare_image_payloads(raw_image_urls, clean_title)
 
-            variant_payload = {"price": price, "sku": sku, "requires_shipping": True, "grams": 3000, "weight_unit": "kg", "inventory_management": "shopify", "inventory_policy": "deny", "fulfillment_service": "manual"}
-            options_payload = []
-            opt_idx = 1
-            if year:
-                options_payload.append({"name": "Year", "values": [year]})
-                variant_payload[f"option{opt_idx}"] = year
-                opt_idx += 1
-            if condition:
-                options_payload.append({"name": "Condition", "values": [condition]})
-                variant_payload[f"option{opt_idx}"] = condition
-                opt_idx += 1
+                print(f"   ✅ Data siap: {vendor} | SKU: {sku} | Harga: Rp {price} | Handle: {custom_handle}")
 
-            product_payload = {
-                "product": {
-                    "title": short_display_title, "handle": custom_handle, "body_html": final_description_html,
-                    "vendor": vendor, "product_type": "Watches", "tags": ", ".join(tags_list),
-                    "status": "active", "published": True, "published_scope": "global",
-                    "variants": [variant_payload], "images": image_urls, "metafields_global_title_tag": seo_page_title
+                variant_payload = {"price": price, "sku": sku, "requires_shipping": True, "grams": 3000, "weight_unit": "kg", "inventory_management": "shopify", "inventory_policy": "deny", "fulfillment_service": "manual"}
+                options_payload = []
+                opt_idx = 1
+                if year:
+                    options_payload.append({"name": "Year", "values": [year]})
+                    variant_payload[f"option{opt_idx}"] = year
+                    opt_idx += 1
+                if condition:
+                    options_payload.append({"name": "Condition", "values": [condition]})
+                    variant_payload[f"option{opt_idx}"] = condition
+                    opt_idx += 1
+
+                product_payload = {
+                    "product": {
+                        "title": short_display_title, "handle": custom_handle, "body_html": final_description_html,
+                        "vendor": vendor, "product_type": "Watches", "tags": ", ".join(tags_list),
+                        "status": "active", "published": True, "published_scope": "global",
+                        "variants": [variant_payload], "images": image_urls, "metafields_global_title_tag": seo_page_title
+                    }
                 }
-            }
-            if options_payload: product_payload["product"]["options"] = options_payload
+                if options_payload: product_payload["product"]["options"] = options_payload
 
-            print(f"   ⏳ Mengunggah produk utama...")
-            shopify_res = requests.post(SHOPIFY_UPLOAD_ENDPOINT, headers=HEADERS_SHOPIFY, json=product_payload, timeout=60)
+                print(f"   ⏳ Mengunggah produk utama...")
+                prod_data, sku, _ = post_shopify_product_with_recovery(url, base_sku, short_display_title, product_payload, sku)
 
-            # Jika 401 Unauthorized, refresh token dan coba lagi sekali
-            if shopify_res.status_code == 401:
-                print("   ⚠️ Token Shopify expired (401). Meminta token baru dan mengulang upload...")
-                ensure_shopify_token(force_refresh=True)
-                shopify_res = requests.post(SHOPIFY_UPLOAD_ENDPOINT, headers=HEADERS_SHOPIFY, json=product_payload, timeout=60)
-
-            if shopify_res.status_code == 201:
-                prod_data = shopify_res.json()['product']
+            if prod_data:
                 new_id = prod_data['id']
                 graphql_product_id = f"gid://shopify/Product/{new_id}"
                 print(f"   🎉 Sukses diunggah! Product ID: {new_id}")
@@ -1206,11 +1515,8 @@ def process_photo_studio(blogger_service, urls):
 
                 ensure_shopify_metadata()
                 if LOCATION_ID_BLOK_M:
-                    inv_res = requests.post(f"https://{SHOPIFY_STORE_NAME}.myshopify.com/admin/api/{API_VERSION}/inventory_levels/set.json", headers=HEADERS_SHOPIFY, json={"location_id": LOCATION_ID_BLOK_M, "inventory_item_id": prod_data['variants'][0]['inventory_item_id'], "available": 1}, timeout=30)
-                    if inv_res.status_code == 200:
+                    if set_shopify_inventory_reliable(prod_data['variants'][0]['inventory_item_id'], LOCATION_ID_BLOK_M, available=1):
                         print(f"   📦 Stok disetel ke 1 untuk {PRIMARY_STORE_LOCATION_NAME}.")
-                    else:
-                        print(f"   ⚠️ Gagal set stok ke 1 (HTTP {inv_res.status_code}): {inv_res.text[:150]}")
                 else:
                     print(f"   ⚠️ LOCATION_ID_BLOK_M kosong! Stok tidak dapat disetel ke 1.")
 
@@ -1316,9 +1622,8 @@ def process_photo_studio(blogger_service, urls):
                 except Exception as e:
                     print(f"   ⚠️ Error saat menambahkan ke antrean YouTube: {e}")
 
+                set_upload_checkpoint(url, {"status": "completed", "base_sku": base_sku, "shopify_sku": sku, "shopify_product_id": new_id})
                 success_urls.append(url)
-            else:
-                print(f"   ❌ Gagal mengunggah. Error: {shopify_res.text}")
 
         except Exception as e:
             print(f"   ❌ Error saat memproses {url}: {e}")
@@ -1383,23 +1688,11 @@ def process_photo_owner(blogger_service, urls):
 
             raw_image_urls = extract_high_res_images(soup)
 
-            image_urls, alt_text_rapi = prepare_image_payloads(raw_image_urls, clean_title)
-
             sku, base_sku = "", ""
             sku_match = re.search(r'Code:\s*([\w\-\/]+)', body_text, re.IGNORECASE)
             if sku_match:
                 base_sku = sku_match.group(1)
                 sku = base_sku
-
-
-            custom_handle = buat_handle_url(clean_title, year, EXISTING_HANDLES)
-
-            if base_sku:
-                if sku in EXISTING_SKUS:
-                    counter = 1
-                    while f"{base_sku}-{counter}" in EXISTING_SKUS: counter += 1
-                    sku = f"{base_sku}-{counter}"
-                EXISTING_SKUS.add(sku)
 
             price = "0"
             price_match = re.search(r'(?m)^\s*Price\s*:\s*([^\n]+)', body_text, re.IGNORECASE)
@@ -1421,33 +1714,45 @@ def process_photo_owner(blogger_service, urls):
             else:
                 final_description_html = f"<p>{desc_lines[0] if desc_lines else ''}</p>"
 
-            print(f"   ✅ Data siap: {vendor} | Handle: {custom_handle} | SKU: {sku} | Harga: Rp {price}")
+            resumed_prod = find_resumable_shopify_product(url, base_sku, expected_title=short_display_title)
+            if resumed_prod:
+                prod_data = resumed_prod
+                sku = ((prod_data.get('variants') or [{}])[0].get('sku') or base_sku).strip()
+                custom_handle = prod_data.get('handle') or buat_handle_url(clean_title, year, EXISTING_HANDLES)
+                if sku:
+                    EXISTING_SKUS.add(sku)
+                set_upload_checkpoint(url, {"status": "created_on_shopify", "base_sku": base_sku, "shopify_sku": sku, "shopify_product_id": prod_data['id']})
+                print(f"   ♻️ Recovery (Photo Owner): Produk sudah ada di Shopify (ID: {prod_data['id']}, SKU: {sku}). Melanjutkan finalisasi tanpa membuat SKU -1!")
+            else:
+                if base_sku:
+                    if sku in EXISTING_SKUS:
+                        counter = 1
+                        while f"{base_sku}-{counter}" in EXISTING_SKUS: counter += 1
+                        sku = f"{base_sku}-{counter}"
+                    EXISTING_SKUS.add(sku)
+                custom_handle = buat_handle_url(clean_title, year, EXISTING_HANDLES)
+                image_urls, alt_text_rapi = prepare_image_payloads(raw_image_urls, clean_title)
 
-            variant_payload = {
-                "price": price, "sku": sku, "requires_shipping": True, "grams": 3000,
-                "weight_unit": "kg", "inventory_management": "shopify", "inventory_policy": "deny", "fulfillment_service": "manual"
-            }
+                print(f"   ✅ Data siap: {vendor} | Handle: {custom_handle} | SKU: {sku} | Harga: Rp {price}")
 
-            product_payload = {
-                "product": {
-                    "title": short_display_title, "handle": custom_handle, "body_html": final_description_html,
-                    "vendor": vendor, "tags": ", ".join(tags_list), "status": "active", "published": True, "published_scope": "global",
-                    "template_suffix": "consign", "variants": [variant_payload], "images": image_urls,
-                    "metafields": [{"namespace": "global", "key": "title_tag", "value": seo_page_title, "type": "single_line_text_field"}]
+                variant_payload = {
+                    "price": price, "sku": sku, "requires_shipping": True, "grams": 3000,
+                    "weight_unit": "kg", "inventory_management": "shopify", "inventory_policy": "deny", "fulfillment_service": "manual"
                 }
-            }
 
-            print(f"   ⏳ Mengunggah produk utama...")
-            shopify_res = requests.post(SHOPIFY_UPLOAD_ENDPOINT, headers=HEADERS_SHOPIFY, json=product_payload, timeout=60)
+                product_payload = {
+                    "product": {
+                        "title": short_display_title, "handle": custom_handle, "body_html": final_description_html,
+                        "vendor": vendor, "tags": ", ".join(tags_list), "status": "active", "published": True, "published_scope": "global",
+                        "template_suffix": "consign", "variants": [variant_payload], "images": image_urls,
+                        "metafields": [{"namespace": "global", "key": "title_tag", "value": seo_page_title, "type": "single_line_text_field"}]
+                    }
+                }
 
-            # Jika 401 Unauthorized, refresh token dan coba lagi sekali
-            if shopify_res.status_code == 401:
-                print("   ⚠️ Token Shopify expired (401). Meminta token baru dan mengulang upload...")
-                ensure_shopify_token(force_refresh=True)
-                shopify_res = requests.post(SHOPIFY_UPLOAD_ENDPOINT, headers=HEADERS_SHOPIFY, json=product_payload, timeout=60)
+                print(f"   ⏳ Mengunggah produk utama...")
+                prod_data, sku, _ = post_shopify_product_with_recovery(url, base_sku, short_display_title, product_payload, sku)
 
-            if shopify_res.status_code == 201:
-                prod_data = shopify_res.json()['product']
+            if prod_data:
                 new_id = prod_data['id']
                 graphql_product_id = f"gid://shopify/Product/{new_id}"
                 print(f"   🎉 Sukses diunggah! Product ID: {new_id}")
@@ -1477,12 +1782,11 @@ def process_photo_owner(blogger_service, urls):
                         requests.post(GRAPHQL_URL, headers=HEADERS_SHOPIFY, json={"query": mutation_pub, "variables": vars_pub}, timeout=30)
                         print(f"   📢 Berhasil dipublikasikan ke {len(pub_inputs)} Sales Channels.")
 
+                ensure_shopify_metadata()
                 if LOCATION_ID_OWNER:
                     inventory_item_id = prod_data['variants'][0]['inventory_item_id']
-                    inv_url = f"https://{SHOPIFY_STORE_NAME}.myshopify.com/admin/api/{API_VERSION}/inventory_levels/set.json"
-                    inv_payload = {"location_id": LOCATION_ID_OWNER, "inventory_item_id": inventory_item_id, "available": 1}
-                    requests.post(inv_url, headers=HEADERS_SHOPIFY, json=inv_payload, timeout=30)
-                    print(f"   📦 Stok disetel ke 1 untuk OWNER (S).")
+                    if set_shopify_inventory_reliable(inventory_item_id, LOCATION_ID_OWNER, available=1):
+                        print(f"   📦 Stok disetel ke 1 untuk OWNER (S).")
 
                 print(f"   🔍 Mengirim perintah ke Spreadsheet Consignment Listing untuk mencentang SKU '{sku}'...")
                 try:
@@ -1515,9 +1819,8 @@ def process_photo_owner(blogger_service, urls):
                 except Exception as e:
                     print(f"   ❌ Error saat memanggil Apps Script: {e}")
 
+                set_upload_checkpoint(url, {"status": "completed", "base_sku": base_sku, "shopify_sku": sku, "shopify_product_id": new_id})
                 success_urls.append(url)
-            else:
-                print(f"   ❌ Gagal mengunggah ke Shopify. Error: {shopify_res.text}")
 
         except Exception as e:
             print(f"   ❌ Error saat memproses {url}: {e}")
@@ -1531,24 +1834,26 @@ def process_photo_owner(blogger_service, urls):
 # ==========================================
 # 8. LOGIKA OTOMASI CONTINUOUS (MONITORING 5 MENIT)
 # ==========================================
-def load_processed_urls(filepath="processed_urls.json"):
-    if os.path.exists(filepath):
+def load_processed_urls(filepath=None):
+    path = filepath or PROCESSED_URLS_FILE
+    if os.path.exists(path):
         try:
-            with open(filepath, "r") as f:
+            with open(path, "r", encoding="utf-8") as f:
                 return set(json.load(f))
         except Exception:
             pass
     return set()
 
-def save_processed_urls(urls, filepath="processed_urls.json"):
-    with open(filepath, "w") as f:
-        json.dump(list(urls), f)
+def save_processed_urls(urls, filepath=None):
+    path = filepath or PROCESSED_URLS_FILE
+    _save_json_atomic(path, list(urls))
 
-def load_processed_skus(filepath="processed_skus.json"):
+def load_processed_skus(filepath=None):
+    path = filepath or PROCESSED_SKUS_FILE
     today_str = datetime.now(WIB).strftime("%Y-%m-%d")
-    if os.path.exists(filepath):
+    if os.path.exists(path):
         try:
-            with open(filepath, "r") as f:
+            with open(path, "r", encoding="utf-8") as f:
                 data = json.load(f)
                 # Jika format baru dan tanggalnya adalah hari ini
                 if isinstance(data, dict) and data.get("date") == today_str:
@@ -1558,10 +1863,10 @@ def load_processed_skus(filepath="processed_skus.json"):
             pass
     return set()
 
-def save_processed_skus(skus, filepath="processed_skus.json"):
+def save_processed_skus(skus, filepath=None):
+    path = filepath or PROCESSED_SKUS_FILE
     today_str = datetime.now(WIB).strftime("%Y-%m-%d")
-    with open(filepath, "w") as f:
-        json.dump({"date": today_str, "skus": list(skus)}, f)
+    _save_json_atomic(path, {"date": today_str, "skus": list(skus)})
 
 PROCESSED_SKUS = load_processed_skus()
 
@@ -1938,8 +2243,7 @@ def load_youtube_queue():
 
 def save_youtube_queue(queue):
     try:
-        with open(QUEUE_FILE_PATH, 'w', encoding='utf-8') as f:
-            json.dump(queue, f, indent=2, ensure_ascii=False)
+        _save_json_atomic(QUEUE_FILE_PATH, queue)
     except Exception as e:
         print(f"   ⚠️ Gagal menyimpan {QUEUE_FILE_PATH}: {e}")
 
@@ -2085,7 +2389,31 @@ def process_pending_youtube_queue():
 # ==========================================
 # 10. PROGRAM UTAMA
 # ==========================================
+def acquire_single_instance_lock(lock_path=None):
+    """Mencegah 2 proses upload_automation.py berjalan bersamaan pada server yang sama."""
+    if fcntl is None:
+        return None
+    path = lock_path or UPLOAD_LOCK_FILE
+    os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
+    lock_fp = open(path, "a+", encoding="utf-8")
+    try:
+        fcntl.flock(lock_fp.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+        lock_fp.seek(0)
+        lock_fp.truncate()
+        lock_fp.write(f"pid={os.getpid()} started={datetime.now(WIB).isoformat()}\n")
+        lock_fp.flush()
+        return lock_fp
+    except BlockingIOError:
+        lock_fp.close()
+        return False
+
+
 if __name__ == "__main__":
+    _instance_lock = acquire_single_instance_lock()
+    if _instance_lock is False:
+        print("⛔ Instance lain dari upload_automation.py sedang berjalan! Keluar untuk mencegah upload ganda.")
+        sys.exit(0)
+
     print("="*50)
     print("🚀 MEMULAI OTOMASI UPLOAD IDWX (MODE CONTINUOUS)")
     print("="*50)
