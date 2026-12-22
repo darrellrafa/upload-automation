@@ -297,9 +297,17 @@ class ShopifyClient:
 
     def rest(self, method, path, params=None, json_body=None, timeout=30, max_retries=4):
         url = path if path.startswith("http") else f"{self.base_rest_url}/{path.lstrip('/')}"
+        last_exc = None
         for attempt in range(max_retries):
             headers = self._headers()
-            res = requests.request(method, url, headers=headers, params=params, json=json_body, timeout=timeout)
+            try:
+                res = requests.request(method, url, headers=headers, params=params, json=json_body, timeout=timeout)
+            except requests.RequestException as e:
+                last_exc = e
+                if attempt < max_retries - 1:
+                    time.sleep(1.5 * (attempt + 1))
+                    continue
+                raise
             if res.status_code == 401 and not self.static_access_token and attempt < max_retries - 1:
                 self.ensure_token(force_refresh=True)
                 continue
@@ -311,6 +319,8 @@ class ShopifyClient:
                 time.sleep(1.5 * (attempt + 1))
                 continue
             return res
+        if last_exc:
+            raise last_exc
         return res
 
     def graphql(self, query, variables=None, timeout=30, max_retries=4):
@@ -319,7 +329,13 @@ class ShopifyClient:
             body["variables"] = variables
         for attempt in range(max_retries):
             headers = self._headers()
-            res = requests.post(self.graphql_url, headers=headers, json=body, timeout=timeout)
+            try:
+                res = requests.post(self.graphql_url, headers=headers, json=body, timeout=timeout)
+            except requests.RequestException as e:
+                if attempt < max_retries - 1:
+                    time.sleep(1.5 * (attempt + 1))
+                    continue
+                return {"errors": [{"message": f"Network error: {_sanitize_error(e)}"}]}
             if res.status_code == 401 and not self.static_access_token and attempt < max_retries - 1:
                 self.ensure_token(force_refresh=True)
                 continue
@@ -451,7 +467,7 @@ class ShopifyClient:
         if not clean_sku:
             return None
         safe_q = clean_sku.replace('"', '\\"')
-        gql = f'{{ products(first: 10, query: "sku:\\"{safe_q}\\"") {{ edges {{ node {{ id handle status variants(first: 10) {{ edges {{ node {{ id sku inventoryItem {{ id }} }} }} }} }} }} }} }}'
+        gql = f'{{ products(first: 25, query: "sku:\\"{safe_q}\\"") {{ edges {{ node {{ id handle status variants(first: 10) {{ edges {{ node {{ id sku inventoryItem {{ id }} }} }} }} }} }} }} }}'
         data = self.graphql(gql)
         if not isinstance(data, dict) or data.get("errors") or "data" not in data:
             raise RuntimeError(f"[{self.label}] Gagal cek SKU '{clean_sku}' (fail-safe anti-duplikat): {str(data.get('errors') if isinstance(data, dict) else data)[:200]}")
@@ -562,20 +578,57 @@ class ShopifyClient:
         return 0
 
     def set_inventory_available(self, inventory_item_id, location_id, available):
+        """
+        Mengatur stok available pada lokasi tujuan secara andal:
+        - Jika Shopify mengembalikan 422 (item belum terhubung ke lokasi atau belum tracked),
+          otomatis aktifkan tracked & connect ke lokasi tujuan lalu retry hingga 3x.
+        - Mencatat log peringatan jika tetap gagal (tidak pernah gagal diam-diam).
+        """
         iid = _extract_numeric_id(inventory_item_id)
         lid = _extract_numeric_id(location_id)
         if not iid or not lid:
             return False
-        res = self.rest(
-            "POST",
-            "inventory_levels/set.json",
-            json_body={
-                "location_id": int(lid),
-                "inventory_item_id": int(iid),
-                "available": max(0, int(available)),
-            },
-        )
-        return res.status_code == 200
+
+        qty = max(0, int(available))
+        last_err = ""
+        for attempt in range(3):
+            res = self.rest(
+                "POST",
+                "inventory_levels/set.json",
+                json_body={
+                    "location_id": int(lid),
+                    "inventory_item_id": int(iid),
+                    "available": qty,
+                },
+            )
+            if res.status_code == 200:
+                return True
+
+            last_err = f"HTTP {res.status_code}: {res.text[:200]}"
+            err_lower = last_err.lower()
+            if res.status_code == 422 and attempt < 2:
+                # Pastikan inventory_item tracked=true jika Shopify menolak karena untracked
+                if "track" in err_lower or "does not have inventory tracking" in err_lower:
+                    self.rest(
+                        "PUT",
+                        f"inventory_items/{iid}.json",
+                        json_body={"inventory_item": {"id": int(iid), "tracked": True}},
+                    )
+                # Pastikan inventory_item terhubung (connected) ke lokasi target
+                self.rest(
+                    "POST",
+                    "inventory_levels/connect.json",
+                    json_body={"location_id": int(lid), "inventory_item_id": int(iid)},
+                )
+                time.sleep(0.6 * (attempt + 1))
+                continue
+
+            if attempt < 2:
+                time.sleep(0.8 * (attempt + 1))
+                continue
+
+        print(f"⚠️ [{self.label}] Gagal set stok item {iid} di lokasi {lid} -> {qty}: {last_err}")
+        return False
 
     def zero_all_inventory_for_item(self, inventory_item_id):
         iid = _extract_numeric_id(inventory_item_id)
@@ -861,6 +914,52 @@ def _parse_iso_ts(raw_ts):
         return None
 
 
+def _norm_price_str(raw_price):
+    if raw_price in (None, ""):
+        return ""
+    try:
+        return f"{float(raw_price):.2f}"
+    except Exception:
+        return str(raw_price).strip()
+
+
+def _dest_variants_match_source(source_product, existing_dest):
+    """
+    Memastikan stok (inventory_quantity) dan harga pada toko tujuan benar-benar
+    sama dengan IDWX sebelum mengizinkan unchanged_skipped (self-healing jika stok
+    tujuan tertinggal di 0 atau sempat gagal update).
+    """
+    src_variants = source_product.get("variants") or []
+    dest_variants = existing_dest.get("variants") or []
+    if len(src_variants) != len(dest_variants):
+        return False
+
+    src_by_sku = {(v.get("sku") or "").strip().upper(): v for v in src_variants if (v.get("sku") or "").strip()}
+    for idx, dv in enumerate(dest_variants):
+        d_sku = (dv.get("sku") or "").strip().upper()
+        sv = src_by_sku.get(d_sku) if d_sku else None
+        if not sv and idx < len(src_variants):
+            sv = src_variants[idx]
+        if not sv:
+            return False
+
+        # Cek harga & compare_at_price
+        if _norm_price_str(dv.get("price")) != _norm_price_str(sv.get("price")):
+            return False
+        if _norm_price_str(dv.get("compare_at_price")) != _norm_price_str(sv.get("compare_at_price")):
+            return False
+
+        # Cek stok aktual jika keduanya tersedia sebagai angka
+        s_qty = sv.get("inventory_quantity")
+        d_qty = dv.get("inventory_quantity")
+        if isinstance(s_qty, (int, float)):
+            if not isinstance(d_qty, (int, float)):
+                return False
+            if max(0, int(d_qty)) != max(0, int(s_qty)):
+                return False
+    return True
+
+
 def _compute_payload_signature(source_product):
     """
     Fingerprint ringkas seluruh field penting produk (status, title, harga, stok, tags,
@@ -1078,13 +1177,14 @@ class ShopifySyncEngine:
         dest_loc_id, _ = target.client.resolve_target_location(target.location_name)
         if not dest_loc_id:
             print(f"⚠️ [{target.client.label}] Lokasi aktif tidak ditemukan, skip update stok.")
-            return []
+            return [], False
 
         src_variants = source_product.get("variants") or []
         dest_variants = dest_product.get("variants") or []
         src_by_sku = {(v.get("sku") or "").strip().upper(): v for v in src_variants if (v.get("sku") or "").strip()}
 
         results = []
+        all_ok = True
         for idx, dv in enumerate(dest_variants):
             dest_inv_id = dv.get("inventory_item_id")
             if not dest_inv_id:
@@ -1092,8 +1192,10 @@ class ShopifySyncEngine:
 
             if force_zero:
                 target.client.zero_all_inventory_for_item(dest_inv_id)
-                target.client.set_inventory_available(dest_inv_id, dest_loc_id, 0)
-                results.append({"sku": dv.get("sku", ""), "available": 0})
+                ok = bool(target.client.set_inventory_available(dest_inv_id, dest_loc_id, 0))
+                if not ok:
+                    all_ok = False
+                results.append({"sku": dv.get("sku", ""), "available": 0, "ok": ok})
                 continue
 
             d_sku = (dv.get("sku") or "").strip().upper()
@@ -1111,9 +1213,11 @@ class ShopifySyncEngine:
 
             if target_qty == 0:
                 target.client.zero_all_inventory_for_item(dest_inv_id)
-            target.client.set_inventory_available(dest_inv_id, dest_loc_id, target_qty)
-            results.append({"sku": dv.get("sku", ""), "available": target_qty})
-        return results
+            ok = bool(target.client.set_inventory_available(dest_inv_id, dest_loc_id, target_qty))
+            if not ok:
+                all_ok = False
+            results.append({"sku": dv.get("sku", ""), "available": target_qty, "ok": ok})
+        return results, all_ok
 
     def _sync_product_to_single_target(self, target, source_product, seo_meta, eligible, category, elig_reason, dry_run=False, force=False):
         src_id = _extract_numeric_id(source_product.get("id"))
@@ -1143,7 +1247,7 @@ class ShopifySyncEngine:
             if dry_run:
                 return {"target": target.key, "status": "dry_run", "action": "draft_ineligible", "dest_product_id": dest_id, "sku": sku}
             target.client.rest("PUT", f"products/{dest_id}.json", json_body={"product": {"id": int(dest_id), "status": "draft"}})
-            inv_res = self._sync_inventory_for_variants(target, source_product, existing_dest, force_zero=True)
+            inv_res, inv_ok = self._sync_inventory_for_variants(target, source_product, existing_dest, force_zero=True)
             set_target_sync_entry(target.key, src_id, {
                 "dest_product_id": dest_id,
                 "sku": sku,
@@ -1151,11 +1255,19 @@ class ShopifySyncEngine:
                 "status": "draft",
                 "category": category,
                 "last_image_sig": (mapped_entry or {}).get("last_image_sig", img_sig),
-                "last_payload_sig": payload_sig,
+                "last_payload_sig": payload_sig if inv_ok else "",
                 "last_source_updated_at": src_updated_raw or (mapped_entry or {}).get("last_source_updated_at", ""),
                 "last_synced_at": datetime.now(WIB).isoformat(),
             })
-            return {"target": target.key, "status": "success", "action": "draft_ineligible", "dest_product_id": dest_id, "sku": sku, "inventory": inv_res}
+            return {
+                "target": target.key,
+                "status": "success" if inv_ok else "error",
+                "action": "draft_ineligible",
+                "dest_product_id": dest_id,
+                "sku": sku,
+                "inventory": inv_res,
+                **({"message": "Gagal mengenolkan stok di toko tujuan"} if not inv_ok else {}),
+            }
 
         # Jika produk di IDWX berstatus ARCHIVED (di luar active & draft)
         if src_status not in ("active", "draft"):
@@ -1171,7 +1283,7 @@ class ShopifySyncEngine:
             if dry_run:
                 return {"target": target.key, "status": "dry_run", "action": "draft_and_zero", "dest_product_id": dest_id, "sku": sku}
             target.client.rest("PUT", f"products/{dest_id}.json", json_body={"product": {"id": int(dest_id), "status": "draft"}})
-            inv_res = self._sync_inventory_for_variants(target, source_product, existing_dest, force_zero=True)
+            inv_res, inv_ok = self._sync_inventory_for_variants(target, source_product, existing_dest, force_zero=True)
             set_target_sync_entry(target.key, src_id, {
                 "dest_product_id": dest_id,
                 "sku": sku,
@@ -1179,11 +1291,19 @@ class ShopifySyncEngine:
                 "status": "draft",
                 "category": category,
                 "last_image_sig": (mapped_entry or {}).get("last_image_sig", img_sig),
-                "last_payload_sig": payload_sig,
+                "last_payload_sig": payload_sig if inv_ok else "",
                 "last_source_updated_at": src_updated_raw or (mapped_entry or {}).get("last_source_updated_at", ""),
                 "last_synced_at": datetime.now(WIB).isoformat(),
             })
-            return {"target": target.key, "status": "success", "action": "draft_and_zero", "dest_product_id": dest_id, "sku": sku, "inventory": inv_res}
+            return {
+                "target": target.key,
+                "status": "success" if inv_ok else "error",
+                "action": "draft_and_zero",
+                "dest_product_id": dest_id,
+                "sku": sku,
+                "inventory": inv_res,
+                **({"message": "Gagal mengenolkan stok di toko tujuan"} if not inv_ok else {}),
+            }
 
         is_active_status = (src_status == "active")
         dest_status_str = "active" if is_active_status else "draft"
@@ -1197,6 +1317,7 @@ class ShopifySyncEngine:
             dest_img_count = len(existing_dest.get("images") or [])
             src_img_count = len(source_product.get("images") or [])
             dest_status_actual = (existing_dest.get("status") or "").strip().lower()
+            dest_variants_in_sync = _dest_variants_match_source(source_product, existing_dest)
 
             # Guard anti out-of-order / burst identik (hanya untuk webhook otomatis, bukan manual force sync)
             if not dry_run and not force:
@@ -1213,6 +1334,7 @@ class ShopifySyncEngine:
                     and prev_payload_sig == payload_sig
                     and dest_status_actual == dest_status_str
                     and dest_img_count == src_img_count
+                    and dest_variants_in_sync
                 ):
                     return {
                         "target": target.key,
@@ -1240,9 +1362,12 @@ class ShopifySyncEngine:
                 return {"target": target.key, "status": "error", "action": "update", "dest_product_id": dest_id, "sku": sku, "message": f"HTTP {res.status_code}: {res.text[:200]}"}
 
             updated_dest = res.json().get("product") or existing_dest
+            inv_res, inv_ok = self._sync_inventory_for_variants(target, source_product, updated_dest, force_zero=False)
             if is_active_status and dest_status_actual != "active":
-                self._apply_category_and_publications(target, dest_id, is_active=True)
-            inv_res = self._sync_inventory_for_variants(target, source_product, updated_dest, force_zero=False)
+                try:
+                    self._apply_category_and_publications(target, dest_id, is_active=True)
+                except Exception as e:
+                    print(f"⚠️ [{target.client.label}] Gagal apply category/publications untuk {dest_id}: {_sanitize_error(e)}")
 
             set_target_sync_entry(target.key, src_id, {
                 "dest_product_id": dest_id,
@@ -1251,11 +1376,21 @@ class ShopifySyncEngine:
                 "status": dest_status_str,
                 "category": category,
                 "last_image_sig": img_sig,
-                "last_payload_sig": payload_sig,
+                "last_payload_sig": payload_sig if inv_ok else "",
                 "last_source_updated_at": src_updated_raw or (mapped_entry or {}).get("last_source_updated_at", ""),
                 "last_synced_at": datetime.now(WIB).isoformat(),
             })
-            return {"target": target.key, "status": "success", "action": "updated", "dest_product_id": dest_id, "sku": sku, "dest_status": dest_status_str, "image_synced": need_image_sync, "inventory": inv_res}
+            return {
+                "target": target.key,
+                "status": "success" if inv_ok else "error",
+                "action": "updated",
+                "dest_product_id": dest_id,
+                "sku": sku,
+                "dest_status": dest_status_str,
+                "image_synced": need_image_sync,
+                "inventory": inv_res,
+                **({"message": "Produk terupdate tetapi set stok gagal di toko tujuan"} if not inv_ok else {}),
+            }
 
         # Produk ACTIVE atau DRAFT (Eligible) -> CREATE baru di toko tujuan
         payload = build_destination_product_payload(
@@ -1274,9 +1409,9 @@ class ShopifySyncEngine:
         created_dest = res.json().get("product") or {}
         dest_id = str(created_dest.get("id") or "")
         inv_res = []
+        inv_ok = True
         if dest_id:
-            self._apply_category_and_publications(target, dest_id, is_active=is_active_status)
-            inv_res = self._sync_inventory_for_variants(target, source_product, created_dest, force_zero=False)
+            # 1. Simpan mapping SEGERA setelah POST 201 agar tidak pernah double-create jika langkah berikutnya timeout
             set_target_sync_entry(target.key, src_id, {
                 "dest_product_id": dest_id,
                 "sku": sku,
@@ -1284,29 +1419,78 @@ class ShopifySyncEngine:
                 "status": dest_status_str,
                 "category": category,
                 "last_image_sig": img_sig,
-                "last_payload_sig": payload_sig,
+                "last_payload_sig": "",
                 "last_source_updated_at": src_updated_raw,
                 "last_synced_at": datetime.now(WIB).isoformat(),
             })
-        return {"target": target.key, "status": "success", "action": "created", "dest_product_id": dest_id, "sku": sku, "category": category, "dest_status": dest_status_str, "inventory": inv_res}
+            # 2. Sinkronkan stok SEGERA (prioritas utama sebelum category/publications)
+            inv_res, inv_ok = self._sync_inventory_for_variants(target, source_product, created_dest, force_zero=False)
+            # 3. Terapkan kategori Watches & Sales Channels (non-fatal jika GraphQL blip)
+            try:
+                self._apply_category_and_publications(target, dest_id, is_active=is_active_status)
+            except Exception as e:
+                print(f"⚠️ [{target.client.label}] Gagal apply category/publications untuk {dest_id}: {_sanitize_error(e)}")
+            # 4. Finalisasi last_payload_sig hanya jika stok benar-benar sukses diset
+            if inv_ok:
+                set_target_sync_entry(target.key, src_id, {
+                    "dest_product_id": dest_id,
+                    "sku": sku,
+                    "handle": created_dest.get("handle") or source_product.get("handle", ""),
+                    "status": dest_status_str,
+                    "category": category,
+                    "last_image_sig": img_sig,
+                    "last_payload_sig": payload_sig,
+                    "last_source_updated_at": src_updated_raw,
+                    "last_synced_at": datetime.now(WIB).isoformat(),
+                })
+        return {
+            "target": target.key,
+            "status": "success" if inv_ok else "error",
+            "action": "created",
+            "dest_product_id": dest_id,
+            "sku": sku,
+            "category": category,
+            "dest_status": dest_status_str,
+            "inventory": inv_res,
+            **({"message": "Produk terbuat tetapi set stok gagal di toko tujuan"} if not inv_ok else {}),
+        }
 
-    def sync_product(self, source_product, fetch_seo=True, dry_run=False, target_filter=None, force=False):
+    def sync_product(self, source_product, fetch_seo=True, dry_run=False, target_filter=None, force=False, refresh_from_source=False):
         """
         Sinkronisasi penuh 1 produk IDWX ke semua toko tujuan yang terkonfigurasi secara paralel.
         Dilindungi file lock per source_product_id (lintas-thread & lintas-worker uWSGI)
         sehingga burst webhook products/create + products/update + inventory_levels/update
         tidak pernah membuat produk ganda (double upload).
+        Jika refresh_from_source=True (default dari webhook), state produk IDWX diambil ulang
+        secara LIVE di dalam lock agar webhook yang datang terlambat/out-of-order (misal
+        products/create dengan qty=0) tidak pernah menimpa stok terbaru (qty=1).
         """
         active_targets = self.get_active_destinations(target_filter=target_filter)
         if not SHOPIFY_SYNC_ENABLED or not self.source.is_configured or not active_targets:
             return {"status": "disabled", "message": "Shopify Sync belum memiliki toko tujuan aktif di .env"}
 
         src_id = _extract_numeric_id(source_product.get("id"))
-        sku = _extract_primary_sku(source_product)
-        eligible, category, elig_reason = classify_product_for_sync(source_product)
-
         lock_ctx = contextlib.nullcontext() if (dry_run or not src_id) else _product_sync_lock(src_id)
         with lock_ctx:
+            if refresh_from_source and src_id and not dry_run:
+                is_stub = not (source_product.get("title") or source_product.get("variants"))
+                fresh_prod = None
+                try:
+                    fresh_prod = self.source.get_product_by_id(src_id)
+                except Exception as e:
+                    print(f"⚠️ [SOURCE-IDWX] Gagal refresh produk {src_id} dari sumber, memakai payload webhook: {_sanitize_error(e)}")
+                if isinstance(fresh_prod, dict) and fresh_prod.get("id"):
+                    source_product = fresh_prod
+                elif is_stub:
+                    return {
+                        "status": "ignored",
+                        "source_product_id": src_id,
+                        "reason": f"Source product {src_id} unavailable",
+                    }
+
+            sku = _extract_primary_sku(source_product)
+            eligible, category, elig_reason = classify_product_for_sync(source_product)
+
             # Fast-skip: jika tidak eligible dan tidak ada di mapping target mana pun -> langsung return tanpa API call!
             if not eligible:
                 has_any_mapping = any(bool(get_target_sync_entry(t.key, src_id).get("dest_product_id")) for t in active_targets)
@@ -1422,11 +1606,14 @@ class ShopifySyncEngine:
         if not src_product_id:
             return {"status": "ignored", "reason": f"Product not found for inventory_item_id {inv_item_id}"}
 
-        src_product = self.source.get_product_by_id(src_product_id)
-        if not src_product:
-            return {"status": "ignored", "reason": f"Source product {src_product_id} unavailable"}
-
-        return self.sync_product(src_product, fetch_seo=False, target_filter=target_filter)
+        # Kirim stub {"id": src_product_id} dengan refresh_from_source=True agar
+        # pembacaan state live IDWX terjadi DI DALAM _product_sync_lock(src_product_id)
+        return self.sync_product(
+            {"id": src_product_id},
+            fetch_seo=False,
+            target_filter=target_filter,
+            refresh_from_source=True,
+        )
 
     def handle_webhook(self, topic, payload, webhook_id=""):
         if not self.is_ready:
@@ -1437,7 +1624,11 @@ class ShopifySyncEngine:
 
         clean_topic = (topic or "").strip().lower()
         if clean_topic in ("products/create", "products/update"):
-            return self.sync_product(payload, fetch_seo=(clean_topic == "products/create"))
+            return self.sync_product(
+                payload,
+                fetch_seo=(clean_topic == "products/create"),
+                refresh_from_source=True,
+            )
         if clean_topic == "products/delete":
             return self.handle_product_delete(payload.get("id"))
         if clean_topic == "inventory_levels/update":

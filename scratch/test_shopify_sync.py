@@ -113,6 +113,7 @@ class TestShopifyMultiStoreSync(unittest.TestCase):
         self.src = MagicMock(spec=shopify_sync.ShopifyClient)
         self.src.is_configured = True
         self.src.store_name = "idwx-src"
+        self.src.get_product_by_id.return_value = None
         self.src.get_product_seo_metafields.return_value = {"title": "ROLEX DATEJUST 41MM BLUE DIAL (2025)", "description": ""}
 
         self.t_omni = _make_dest_target("omniluxe", 770001)
@@ -401,7 +402,14 @@ class TestShopifyMultiStoreSync(unittest.TestCase):
                             "id": dest_num + post_counts[t_key],
                             "handle": prod_v1["handle"],
                             "status": "active",
-                            "variants": [{"id": 7700 + dest_num, "sku": "RACE-SKU-01", "inventory_item_id": 8800 + dest_num}],
+                            "variants": [{
+                                "id": 7700 + dest_num,
+                                "sku": "RACE-SKU-01",
+                                "price": prod_v1["variants"][0]["price"],
+                                "compare_at_price": prod_v1["variants"][0]["compare_at_price"],
+                                "inventory_item_id": 8800 + dest_num,
+                                "inventory_quantity": 0,
+                            }],
                             "images": prod_v1["images"],
                         }
                         created_store[(t_key, str(created_obj["id"]))] = created_obj
@@ -469,6 +477,110 @@ class TestShopifyMultiStoreSync(unittest.TestCase):
         self.assertEqual(res_old["targets"]["omniluxe"]["action"], "stale_skipped")
         self.t_omni.client.rest.assert_not_called()
         self.t_omni.client.set_inventory_available.assert_not_called()
+
+    def test_inventory_set_422_auto_connects_and_retries(self):
+        """Jika inventory_levels/set mengembalikan 422 (belum connected), wajib connect dulu lalu retry."""
+        real_client = shopify_sync.ShopifyClient(store_name="dest-test", static_access_token="shpat_dummy", label="DEST-TEST")
+        calls = []
+
+        def fake_rest(method, path, **kwargs):
+            calls.append((method, path, kwargs.get("json_body")))
+            if path == "inventory_levels/set.json" and len([c for c in calls if c[1] == "inventory_levels/set.json"]) == 1:
+                return _mock_response(422, {"errors": ["Inventory item is not stocked at location"]})
+            return _mock_response(200, {"inventory_level": {"available": 1}})
+
+        real_client.rest = fake_rest
+        ok = real_client.set_inventory_available("555001", "770002", 1)
+        self.assertTrue(ok)
+        paths = [c[1] for c in calls]
+        self.assertEqual(paths, ["inventory_levels/set.json", "inventory_levels/connect.json", "inventory_levels/set.json"])
+
+    def test_failed_inventory_sync_returns_error_and_self_heals_on_next_webhook(self):
+        """
+        Jika set_inventory_available gagal, jangan pernah lapor success / simpan last_payload_sig,
+        dan saat webhook berikutnya masuk sementara stok tujuan masih 0, wajib self-heal ke stok 1!
+        """
+        src_prod = _sample_source_product(product_id=9901111, status="active", sku="HEAL-SKU-01", inv_qty=1)
+        created_obj = {
+            "id": 700111,
+            "handle": src_prod["handle"],
+            "status": "active",
+            "variants": [{
+                "id": 99111,
+                "sku": "HEAL-SKU-01",
+                "price": src_prod["variants"][0]["price"],
+                "compare_at_price": src_prod["variants"][0]["compare_at_price"],
+                "inventory_item_id": 66111,
+                "inventory_quantity": 0,
+            }],
+            "images": src_prod["images"],
+        }
+        self.t_one.client.rest.return_value = _mock_response(201, {"product": created_obj})
+        self.t_one.client.set_inventory_available.return_value = False
+
+        res1 = self.engine.sync_product(src_prod, fetch_seo=False, target_filter="oneluxe")
+        self.assertEqual(res1["status"], "error")
+        self.assertEqual(res1["targets"]["oneluxe"]["status"], "error")
+        entry = shopify_sync.get_target_sync_entry("oneluxe", "9901111")
+        self.assertEqual(entry["dest_product_id"], "700111")
+        self.assertEqual(entry["last_payload_sig"], "")  # Tidak boleh terkunci sebagai unchanged!
+
+        # Bahkan jika last_payload_sig sempat terisi namun stok tujuan masih 0 -> tetap wajib self-heal!
+        entry["last_payload_sig"] = shopify_sync._compute_payload_signature(src_prod)
+        shopify_sync.set_target_sync_entry("oneluxe", "9901111", entry)
+        self.t_one.client.get_product_by_id.return_value = created_obj  # inventory_quantity masih 0!
+        self.t_one.client.rest.return_value = _mock_response(200, {"product": created_obj})
+        self.t_one.client.set_inventory_available.return_value = True
+
+        res2 = self.engine.sync_product(src_prod, fetch_seo=False, target_filter="oneluxe")
+        self.assertEqual(res2["status"], "success")
+        self.assertEqual(res2["targets"]["oneluxe"]["action"], "updated")
+        self.t_one.client.set_inventory_available.assert_called_with(66111, 770002, 1)
+
+    def test_webhook_refreshes_live_source_inside_lock_preventing_stale_zero_stock(self):
+        """
+        Jika webhook products/update membawa payload lama (qty=0), handle_webhook wajib
+        membaca state live terbaru dari IDWX (qty=1) di dalam lock agar tidak menimpa stok jadi 0.
+        """
+        stale_payload = _sample_source_product(product_id=9902222, status="active", sku="LIVE-SKU-01", inv_qty=0)
+        live_product = _sample_source_product(product_id=9902222, status="active", sku="LIVE-SKU-01", inv_qty=1)
+        self.src.get_product_by_id.return_value = live_product
+
+        for idx, t in enumerate((self.t_omni, self.t_one, self.t_pre), 1):
+            t.client.rest.return_value = _mock_response(201, {
+                "product": {
+                    "id": 890000 + idx,
+                    "handle": live_product["handle"],
+                    "status": "active",
+                    "variants": [{"id": 98000 + idx, "sku": "LIVE-SKU-01", "inventory_item_id": 68000 + idx}],
+                    "images": live_product["images"],
+                }
+            })
+
+        res = self.engine.handle_webhook("products/update", stale_payload, webhook_id="wh-live-refresh-1")
+        self.assertEqual(res["status"], "success")
+        for idx, t in enumerate((self.t_omni, self.t_one, self.t_pre), 1):
+            t.client.set_inventory_available.assert_called_once_with(68000 + idx, 770000 + idx, 1)
+
+    def test_create_still_saves_mapping_and_sets_stock_if_category_publish_throws(self):
+        """Jika GraphQL category/publish error setelah POST 201, mapping & stok tetap wajib berhasil diset."""
+        src_prod = _sample_source_product(product_id=9903333, status="active", sku="CATERR-01", inv_qty=1)
+        self.t_one.client.rest.return_value = _mock_response(201, {
+            "product": {
+                "id": 700333,
+                "handle": src_prod["handle"],
+                "status": "active",
+                "variants": [{"id": 99333, "sku": "CATERR-01", "inventory_item_id": 66333}],
+                "images": src_prod["images"],
+            }
+        })
+        self.t_one.client.graphql.side_effect = RuntimeError("GraphQL timeout")
+
+        res = self.engine.sync_product(src_prod, fetch_seo=False, target_filter="oneluxe")
+        self.assertEqual(res["status"], "success")
+        self.t_one.client.set_inventory_available.assert_called_once_with(66333, 770002, 1)
+        entry = shopify_sync.get_target_sync_entry("oneluxe", "9903333")
+        self.assertEqual(entry["dest_product_id"], "700333")
 
 
 if __name__ == "__main__":
