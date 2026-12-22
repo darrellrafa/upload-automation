@@ -341,27 +341,58 @@ def get_existing_data():
     skus = set()
     handles = set()
     endpoint = f"https://{SHOPIFY_STORE_NAME}.myshopify.com/admin/api/{API_VERSION}/products.json"
-    params = {"limit": 250, "fields": "handle,variants"}
+    params = {"limit": 250, "status": "active,draft,archived", "fields": "handle,variants"}
     total_fetched = 0
     while endpoint:
-        try:
-            response = requests.get(endpoint, headers=HEADERS_SHOPIFY, params=params, timeout=30)
-        except requests.exceptions.Timeout:
-            print("⚠️ Timeout saat menghubungi Shopify. Mencoba lagi...")
-            continue
-        except requests.exceptions.RequestException as e:
-            print(f"⚠️ Error koneksi: {e}")
+        response = None
+        for attempt in range(5):
+            try:
+                response = requests.get(endpoint, headers=HEADERS_SHOPIFY, params=params, timeout=30)
+            except requests.RequestException as e:
+                print(f"⚠️ Error koneksi saat memuat katalog (percobaan {attempt+1}/5): {e}")
+                time.sleep(1.5 * (attempt + 1))
+                continue
+
+            if response.status_code == 401 and attempt < 4:
+                ensure_shopify_token(force_refresh=True)
+                continue
+            if response.status_code == 429 and attempt < 4:
+                retry_after = float(response.headers.get("Retry-After", 2.0))
+                print(f"⏳ Rate limit Shopify (429) pada produk ke-{total_fetched}, menunggu {retry_after:.1f}s...")
+                time.sleep(min(retry_after, 10.0))
+                continue
+            if response.status_code in (500, 502, 503, 504) and attempt < 4:
+                time.sleep(1.5 * (attempt + 1))
+                continue
             break
 
-        if response.status_code != 200: break
+        if not response or response.status_code != 200:
+            code = response.status_code if response is not None else "NO_RESPONSE"
+            print(f"⚠️ Gagal melanjutkan download database Shopify (status={code}) di produk ke-{total_fetched}.")
+            break
+
         products = response.json().get('products', [])
         total_fetched += len(products)
         print(f"⏳ Telah memuat {total_fetched} produk...")
 
         for product in products:
-            if product.get('handle'): handles.add(product.get('handle'))
+            h = (product.get('handle') or '').strip().lower()
+            if h:
+                handles.add(h)
             for variant in product.get('variants', []):
-                if variant.get('sku'): skus.add(variant.get('sku'))
+                s = (variant.get('sku') or '').strip()
+                if s:
+                    skus.add(s)
+
+        # Rate-limit pacing proaktif agar tidak terkena 429 saat >40 halaman (10.000+ produk)
+        call_limit = response.headers.get("X-Shopify-Shop-Api-Call-Limit", "")
+        if "/" in call_limit:
+            try:
+                used_s, max_s = call_limit.split("/", 1)
+                if int(used_s) >= int(max_s) - 5:
+                    time.sleep(1.0)
+            except Exception:
+                pass
 
         link_header = response.headers.get('Link')
         endpoint = None
@@ -371,7 +402,7 @@ def get_existing_data():
                 if 'rel="next"' in link:
                     endpoint = link[link.find("<")+1:link.find(">")]
                     break
-    print(f"\n✅ Selesai! Database tersinkronisasi ({len(skus)} SKU unik).")
+    print(f"\n✅ Selesai! Database tersinkronisasi ({len(skus)} SKU unik, {len(handles)} handle unik dari {total_fetched} produk).")
     return skus, handles
 
 def extract_high_res_images(soup):
@@ -394,16 +425,60 @@ def extract_high_res_images(soup):
                 raw_image_urls.append(high_res_url)
     return raw_image_urls
 
-def buat_handle_url(title, year, existing_handles):
+def _shopify_handle_exists(handle):
+    """
+    Cek live ke Shopify REST API (active, draft, archived) apakah URL handle sudah dipakai.
+    Mencegah Shopify menaikkan angka tahun secara otomatis (misal -2022 -> -2027) jika
+    cache EXISTING_HANDLES belum lengkap atau ada produk baru yang dibuat manual di admin.
+    """
+    clean_h = (handle or "").strip().lower()
+    if not clean_h:
+        return False
+    ensure_shopify_token()
+    url = f"https://{SHOPIFY_STORE_NAME}.myshopify.com/admin/api/{API_VERSION}/products.json"
+    params = {"handle": clean_h, "status": "active,draft,archived", "fields": "id,handle", "limit": 5}
+    for attempt in range(3):
+        try:
+            res = requests.get(url, headers=HEADERS_SHOPIFY, params=params, timeout=20)
+            if res.status_code == 401 and attempt < 2:
+                ensure_shopify_token(force_refresh=True)
+                continue
+            if res.status_code == 429 and attempt < 2:
+                retry_after = float(res.headers.get("Retry-After", 2.0))
+                time.sleep(min(retry_after, 8.0))
+                continue
+            if res.status_code == 200:
+                for p in res.json().get("products", []):
+                    if (p.get("handle") or "").strip().lower() == clean_h:
+                        return True
+                return False
+            return False
+        except requests.RequestException:
+            if attempt < 2:
+                time.sleep(1.0)
+                continue
+            return False
+    return False
+
+
+def buat_handle_url(title, year, existing_handles, verify_live=True):
     base_handle = re.sub(r'[^a-z0-9]+', '-', title.lower()).strip('-')
     if year and not base_handle.endswith(str(year)):
         base_handle = f"{base_handle}-{year}"
 
     handle = base_handle
     counter = 1
-    while handle in existing_handles:
-        handle = f"{base_handle}-{counter}"
-        counter += 1
+    while True:
+        if handle in existing_handles:
+            handle = f"{base_handle}-{counter}"
+            counter += 1
+            continue
+        if verify_live and _shopify_handle_exists(handle):
+            existing_handles.add(handle)
+            handle = f"{base_handle}-{counter}"
+            counter += 1
+            continue
+        break
 
     existing_handles.add(handle)
     return handle

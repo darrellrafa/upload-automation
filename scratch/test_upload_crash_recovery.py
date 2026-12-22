@@ -241,6 +241,46 @@ class TestUploadCrashRecovery(unittest.TestCase):
             if fp1:
                 fp1.close()
 
+    def test_buat_handle_url_verifies_live_shopify_so_year_never_becomes_2027(self):
+        """
+        Jika EXISTING_HANDLES lokal kosong/tidak lengkap (misal 429 saat startup),
+        buat_handle_url() wajib cek live ke Shopify dan langsung memakai -2022-1
+        (bukan mengirim -2022 mentah yang membuat Shopify mengubahnya jadi -2027).
+        """
+        existing_handles = set()
+
+        def fake_get(req_url, **kwargs):
+            h = (kwargs.get("params") or {}).get("handle", "")
+            if h == "rolex-red-sea-dweller-43mm-2022":
+                return _mock_resp(200, {"products": [{"id": 7184034169039, "handle": h}]})
+            return _mock_resp(200, {"products": []})
+
+        with patch.object(ua.requests, "get", side_effect=fake_get):
+            handle = ua.buat_handle_url("ROLEX RED SEA-DWELLER 43MM", "2022", existing_handles, verify_live=True)
+
+        self.assertEqual(handle, "rolex-red-sea-dweller-43mm-2022-1")
+        self.assertIn("rolex-red-sea-dweller-43mm-2022", existing_handles)
+        self.assertIn("rolex-red-sea-dweller-43mm-2022-1", existing_handles)
+
+    def test_get_existing_data_retries_on_429_instead_of_breaking_early(self):
+        """get_existing_data() tidak boleh langsung break saat HTTP 429 (harus retry sampai semua halaman selesai)."""
+        page1 = _mock_resp(200, {"products": [{"handle": "rolex-a-2022", "variants": [{"sku": "SKU-1"}]}]})
+        page1.headers = {
+            "Link": '<https://idwx-test.myshopify.com/admin/api/2025-01/products.json?page_info=p2>; rel="next"',
+            "X-Shopify-Shop-Api-Call-Limit": "10/40",
+        }
+        rate_limited = _mock_resp(429, {"errors": "Exceeded 2 calls per second"})
+        rate_limited.headers = {"Retry-After": "0.01"}
+        page2 = _mock_resp(200, {"products": [{"handle": "rolex-red-sea-dweller-43mm-2022", "variants": [{"sku": "SKU-2"}]}]})
+        page2.headers = {"X-Shopify-Shop-Api-Call-Limit": "12/40"}
+
+        with patch.object(ua.requests, "get", side_effect=[page1, rate_limited, page2]), \
+             patch.object(ua.time, "sleep"):
+            skus, handles = ua.get_existing_data()
+
+        self.assertEqual(skus, {"SKU-1", "SKU-2"})
+        self.assertEqual(handles, {"rolex-a-2022", "rolex-red-sea-dweller-43mm-2022"})
+
 
 if __name__ == "__main__":
     unittest.main()
