@@ -1,34 +1,41 @@
-# Dualtime / IDWX Upload Automation & WhatsApp Bot
+# Dualtime / IDWX Upload Automation, Multi-Store Sync & WhatsApp Bot
 
-Sistem otomasi terintegrasi untuk katalog jam tangan mewah (*luxury watches*), sinkronisasi inventaris multi-platform (**Blogspot**, **Shopify**, **Google Sheets**, dan **YouTube Shorts**), serta controller operasional real-time via **WhatsApp Bot (Green-API)** yang didukung oleh **Google Gemini Multimodal Vision**.
+Sistem otomasi terintegrasi untuk katalog jam tangan mewah (*luxury watches*), sinkronisasi inventaris multi-platform (**Blogspot**, **Shopify Multi-Store**, **Google Sheets**, dan **YouTube Shorts**), sinkronisasi real-time antar toko Shopify berbasis webhook (**IDWX → Omniluxe, Oneluxe, Preownedwatch**), serta controller operasional real-time via **WhatsApp Bot (Green-API)** yang didukung oleh **Google Gemini Multimodal Vision**.
 
 ---
 
 ## 1. Ringkasan Arsitektur Sistem (System Architecture)
 
-Sistem terdiri dari dua subsistem utama yang saling terhubung secara terdistribusi:
+Sistem terdiri dari empat subsistem utama yang saling terhubung secara terdistribusi:
 
 ```mermaid
 flowchart TD
     subgraph Ingestion ["1. Ingestion Engine"]
         BP[("Blogger / Blogspot<br/>(dualtime.id)")]
-        UA["upload_automation.py<br/>(Continuous Monitor)"]
+        UA["upload_automation.py<br/>(Continuous Monitor + Crash Recovery)"]
         GD[("Google Drive<br/>Video Assets")]
     end
 
     subgraph Core ["2. Store & Sales Platforms"]
-        SP[("Shopify Store<br/>(your_store.myshopify.com)")]
+        SP[("Shopify Source Store<br/>(IDWX Master Catalog)")]
         YT[("YouTube Channel<br/>(Shorts Unlisted)")]
         GS[("Google Sheets<br/>(Consignment & Slow Moving)")]
     end
 
-    subgraph Controller ["3. Live Webhook Controller (Admin Internal)"]
-        WA["WhatsApp Group / Staff<br/>(Green-API)"]
+    subgraph MultiStore ["3. Real-Time Multi-Store Product Sync (Standalone)"]
+        SY["shopify_sync_app.py + shopify_sync.py<br/>(HMAC Webhook + fcntl.flock)"]
+        D1[("Omniluxe<br/>(omniluxe.id)")]
+        D2[("Oneluxe<br/>(oneluxe.id)")]
+        D3[("Preownedwatch<br/>(preownedwatch-id.com)")]
+    end
+
+    subgraph Controller ["4. Live Webhook Controller (Admin Internal)"]
+        WA["WhatsApp Group / Private Chat<br/>(Green-API)"]
         FA["flask_app.py<br/>(PythonAnywhere Server)"]
         GV["Gemini Multimodal AI<br/>(Visual Watch ID)"]
     end
 
-    subgraph CS_Service ["4. Customer Service AI Concierge (Kanal Publik)"]
+    subgraph CS_Service ["5. Customer Service AI Concierge (Kanal Publik)"]
         IG["Instagram DM (Meta Graph API)<br/>& WhatsApp CS Publik"]
         CS["cs_app.py<br/>(Dedicated CS Flask Server)"]
         GC["Gemini 2.0 Flash<br/>(Luxury Concierge AI)"]
@@ -41,7 +48,12 @@ flowchart TD
     UA -->|"4. Update Status Baru"| GS
     GD -->|"Download Video Mentah"| UA
 
-    WA <-->|"Perintah SOLD, REPRICE, TAKEDOWN, REPOST, IDENTIFIKASI"| FA
+    SP -->|"Webhooks: create / update / delete / inventory"| SY
+    SY -->|"Paralel (Hanya Consignment PS + Featured)"| D1
+    SY -->|"Paralel (Hanya Consignment PS + Featured)"| D2
+    SY -->|"Paralel (Hanya Consignment PS + Featured)"| D3
+
+    WA <-->|"Perintah SOLD, REPRICE, TAKEDOWN, REPOST, IDENTIFIKASI, FOTO (Japri)"| FA
     FA <-->|"Update Status, Stok, Compare Price"| SP
     FA <-->|"Update Teks Harga, Coret, & Last Post"| BP
     FA <-->|"Update Status, Notes, Form, Owner, Sales"| GS
@@ -54,10 +66,12 @@ flowchart TD
 ```
 
 1. **`upload_automation.py` (Ingestion & Upload Engine)**:  
-   Memonitor postingan baru di Blogger secara otomatis setiap 5 menit, mengklasifikasikan jenis produk (`NOTSYNC`, `TWP`, `PHOTO STUDIO`, `PHOTO OWNER`), mengekstrak data katalog (judul, SKU, harga, tahun, foto resolusi tinggi), mengunggahnya ke Shopify, mengunggah video ke YouTube Shorts, serta melakukan sinkronisasi balik (*reverse-sync*) penulisan `SKU Shopify: [SKU]` pada artikel Blogspot jika SKU bertanda strip (`-1`, `-2`).
-2. **`flask_app.py` (WhatsApp Bot Controller & Webhook Server - Operasional Internal)**:  
-   Berjalan sebagai layanan web real-time (dihosting di PythonAnywhere) yang menerima webhook WhatsApp via Green-API untuk perintah staf toko (`REPRICE`, `HARGA BARU`, `SOLD`, `ON HOLD`, `TAKEDOWN`, `REPOST`, `FOTO`, dan `IDENTIFIKASI` jam tangan visual via Gemini AI), mencari produk dengan sistem pemeringkatan cerdas (*Multi-Candidate Ranking*), dan melakukan pembaruan serentak ke Shopify, Blogspot, dan Google Sheets.
-3. **`cs_app.py` (Customer Service AI Concierge Server - Instagram DM & WhatsApp CS)**:  
+   Memonitor postingan baru di Blogger secara otomatis setiap 5 menit, mengklasifikasikan jenis produk (`NOTSYNC`, `TWP`, `PHOTO STUDIO`, `PHOTO OWNER`), mengekstrak data katalog (judul, SKU, harga, tahun, foto resolusi tinggi), mengunggahnya ke Shopify dengan proteksi *crash-recovery* (`upload_checkpoints.json`) dan cek handle live, mengunggah video ke YouTube Shorts, serta melakukan sinkronisasi balik (*reverse-sync*) penulisan `SKU Shopify: [SKU]` pada artikel Blogspot jika SKU bertanda strip (`-1`, `-2`).
+2. **`shopify_sync.py` & `shopify_sync_app.py` (Real-Time Multi-Store Product Sync — Standalone Web App)**:  
+   Layanan webhook Flask mandiri (terpisah dari Bot WA) yang menyinkronkan produk **Consignment Photo Studio & Featured (Watches)** secara real-time dan paralel dari Shopify sumber (**IDWX**) ke 3 toko Shopify tujuan (**Omniluxe**, **Oneluxe**, **Preownedwatch**) sebagai pengganti plugin berbayar `multi-store-inventory-sync`. Dilengkapi verifikasi HMAC-SHA256 (*fail-closed*), kunci file lintas-worker (`fcntl.flock`), *live source refresh*, *self-healing inventory*, dan resolusi bentrok handle `-1` tanpa tambahan RAM.
+3. **`flask_app.py` (WhatsApp Bot Controller & Webhook Server - Operasional Internal)**:  
+   Berjalan sebagai layanan web real-time (dihosting di PythonAnywhere) yang menerima webhook WhatsApp via Green-API (terproteksi token header `Authorization`) untuk perintah staf toko (`REPRICE`, `HARGA BARU`, `SOLD`, `ON HOLD`, `TAKEDOWN`, `REPOST`, `FOTO` khusus japri, dan `IDENTIFIKASI` jam tangan visual via Gemini AI), mencari produk dengan sistem pemeringkatan cerdas (*Multi-Candidate Ranking*), dan melakukan pembaruan serentak ke Shopify, Blogspot, dan Google Sheets.
+4. **`cs_app.py` (Customer Service AI Concierge Server - Instagram DM & WhatsApp CS)**:  
    Aplikasi Flask mandiri terpisah khusus untuk melayani calon pembeli 24/7 di Instagram Direct Message dan WhatsApp CS publik. Dilengkapi arsitektur keamanan nol kebocoran data (*Zero-Leakage Privacy*) yang memblokir total akses ke Google Sheets dan memotong SKU/tags internal sebelum dianalisis oleh Gemini AI. Menampilkan kartu geser interaktif (*Carousel Cards*) beresolusi tinggi dengan tombol CTA ke website dan kontak sales.
 
 ---
@@ -73,6 +87,9 @@ flowchart TD
 - **Identifikasi Jam Tangan Visual (Gemini Multimodal Vision)**: Kirim foto jam tangan dengan caption `identifikasi` untuk mendeteksi merek, seri, tahun, harga Shopify, lokasi ketersediaan (*Ready di Toko* / *Ready in Bali*), baris Spreadsheet, data formulir konsinyasi (Kolom D), Owner (Kolom E), dan Sales (Kolom F).
 - **Algoritma Pemeringkatan Cerdas ($S_{\text{score}}$)**: Memilih produk Shopify yang paling relevan saat ada multi-kandidat SKU berulang.
 - **Pembaruan Serentak 3 Database**: Eksekusi serentak pada Shopify (status & stok), Blogspot (pindah ke Sampah / perbarui harga), dan Google Sheets (tab `PHOTO STUDIO`, `PHOTO OWNER`, atau `ALL STOCK`).
+- **Real-Time Shopify Multi-Store Product Sync (`shopify_sync.py` & `shopify_sync_app.py`)**: Sinkronisasi real-time paralel 1-arah dari Shopify IDWX ke 3 toko tujuan (`omniluxe.id`, `oneluxe.id`, `preownedwatch-id.com`) untuk produk **Consignment Photo Studio & Featured (Watches)**, mendukung status `ACTIVE` & `DRAFT`, verifikasi HMAC-SHA256, *cross-process file lock* (`fcntl.flock`), *self-healing stock*, dan resolusi handle `-1`.
+- **Crash-Recovery & Anti-Duplikat Restart (`upload_automation.py`)**: Dilengkapi *write-ahead checkpoint* (`upload_checkpoints.json`), *live Shopify recovery guard* agar server down/restart tidak membuat SKU `-1` ganda, *proactive rate-limit pacing* untuk 10.000+ produk, cek handle live sebelum upload, dan *single-instance lock*.
+- **Kontrol Akses Per Grup & Zero-Disk Photo Fetch (`flask_app.py`)**: Perintah `REPRICE/REPOST` dan `SOLD/TAKEDOWN/ON HOLD` dibatasi per grup via `.env`, perintah `FOTO` dinonaktifkan di seluruh grup (khusus private chat / japri) dan mengirim URL foto HD asli (`/s0/`) langsung tanpa menulis file ke disk server.
 - **Keandalan Ekstrim (Fail-Safe)**: Dilengkapi verifikasi status pengiriman Green-API, cadangan foto CDN Shopify, serta fallback otomatis ke format teks biasa agar laporan transaksi tidak pernah hilang.
 
 ---
@@ -109,6 +126,9 @@ Script berjalan dalam loop pemantauan berkala (setiap 300 detik / 5 menit):
   ```
 - **Reverse-Sync ke Blogspot (`insert_shopify_sku_html`)**:
   Menyisipkan `SKU Shopify: ABC12345-1` tepat di bawah `Code: ABC12345` pada postingan Blogger dengan mempertahankan styling inline (`font-family`, `style`, warna).
+- **Crash-Recovery & Atomic State (`upload_checkpoints.json`)**: Mencatat status `in_progress` → `created_on_shopify` (`shopify_product_id`) → `completed` secara atomik (`tmp + fsync + os.replace`) dan mengecek live Shopify GraphQL (≤ 24 jam) saat restart agar server down di tengah upload otomatis **resume** produk asli tanpa membuat duplikat `-1`.
+- **Proactive Rate-Limit Pacing & Live Handle Check**: `get_existing_data()` memantau header `X-Shopify-Shop-Api-Call-Limit` dan auto-retry `429`/`5xx` agar 10.000+ produk termuat utuh, sementara `buat_handle_url()` mengecek live ke Shopify sebelum memilih handle agar akhiran selalu konsisten `-1`, `-2` (tidak dinaikkan tahunnya oleh Shopify).
+- **Single-Instance Lock (`upload_automation.lock`)**: Memakai `fcntl.flock` non-blocking agar tidak ada 2 proses `upload_automation.py` berjalan bersamaan pada server yang sama.
 - **Otomasi YouTube Shorts**: Mengunduh video dari folder Google Drive, menggabungkan lagu acak dari direktori BGM via `ffmpeg`, lalu mengunggah video ke YouTube channel sebagai *Unlisted Shorts* dan menyisipkan tautan embed ke deskripsi Shopify.
 
 ---
@@ -162,7 +182,7 @@ sequenceDiagram
 | **`ON HOLD`** | `ON HOLD abcd123`<br>`HOLD: abcd123` | Ubah status ke `DRAFT`, set stok ke `0` | Pindahkan postingan ke Sampah (*Trash*) | Ubah status ke `On Hold`, catat `ON HOLD (tgl)` di Kolom Notes |
 | **`TAKEDOWN`** | `TAKEDOWN abcd123` | Ubah status ke `DRAFT`, set stok ke `0` | Pindahkan postingan ke Sampah (*Trash*) | Ubah status ke `Takedown`, catat `TAKEDOWN (tgl)` di Kolom Notes |
 | **`REPOST`** | `REPOST abcd123` | **Tidak ada perubahan** (tetap seperti semula) | **Postingan harus masih aktif**: perbarui tgl publish ke sekarang, pasang label `REPOST` | Ubah status ke `Reprice/post` |
-| **`FOTO` / `CEK`** | `FOTO abcd123` | Tidak ada perubahan (hanya read) | Tidak ada perubahan (hanya read) | Menampilkan ringkasan status & foto resolusi tinggi ke WA |
+| **`FOTO`** *(Japri Only)* | `FOTO abcd123`<br>`DOWNLOAD FOTO abcd123` | Tidak ada perubahan (hanya read) | Tidak ada perubahan (hanya read) | **Khusus Private Chat (dinonaktifkan di semua grup)**: mengirim seluruh foto resolusi asli (`/s0/`) langsung via URL tanpa simpan ke disk |
 
 #### C. Algoritma Pemeringkatan Cerdas (`score_shopify_candidate`)
 Mengatasi masalah SKU berulang pada jam yang datang kembali (misal `XYZ98765` vs `XYZ98765-1`):
@@ -248,6 +268,85 @@ Untuk mencegah kebocoran data internal toko (identitas pemilik konsinyasi, nama 
 
 ---
 
+### 3.4. Real-Time Shopify Multi-Store Product Sync (`shopify_sync.py` & `shopify_sync_app.py`)
+
+Subsistem Flask mandiri (terpisah dari `flask_app.py`) yang menggantikan plugin berbayar `multi-store-inventory-sync` dengan sinkronisasi real-time berbasis **Shopify Admin Webhooks (1-arah: IDWX → 3 Toko Tujuan)**.
+
+- **`shopify_sync.py`**: *Core sync engine* + utilitas CLI (`check`, `link-existing`, `sync-one`, `backfill`, `register-webhooks`, `list-webhooks`).
+- **`shopify_sync_app.py`**: Wrapper Web App Flask mandiri untuk deployment terpisah di PythonAnywhere (WSGI entry point).
+
+#### A. Alur Eksekusi Webhook Product Sync
+
+```mermaid
+sequenceDiagram
+    autonumber
+    participant IDWX as Shopify IDWX (Sumber)
+    participant WH as shopify_sync_app.py (/shopify-sync-webhook)
+    participant Lock as Cross-Process Locks (state/)
+    participant Engine as ShopifySyncEngine (shopify_sync.py)
+    participant Dest as 3 Toko Tujuan (Omniluxe, Oneluxe, Preownedwatch)
+
+    IDWX->>WH: POST /shopify-sync-webhook (X-Shopify-Hmac-Sha256, X-Shopify-Topic, X-Shopify-Webhook-Id)
+    WH->>WH: 1. Verifikasi HMAC-SHA256 (Fail-Closed -> 401 jika tidak valid)
+    WH->>Lock: 2. Cek Deduplikasi Webhook ID (state/shopify_sync_webhook_ids.json)
+    alt Webhook ID sudah diproses (Retry Shopify > 5s)
+        WH-->>IDWX: 200 OK (ignored: Duplicate webhook delivery)
+    else Event baru
+        Engine->>Lock: 3. Acquire fcntl.flock(state/locks/product_<id>.lock)
+        Engine->>IDWX: 4. Refresh data produk LIVE di dalam lock (anti stale snapshot)
+        Engine->>Engine: 5. Filter Scope: HANYA Consignment PS + Featured (Watches)
+        par Fan-Out Paralel (ThreadPoolExecutor, Fault-Isolated per Toko)
+            Engine->>Dest: Cek Mapping -> GraphQL SKU -> REST Handle
+            alt Belum ada di toko tujuan (CREATE)
+                Engine->>Dest: Resolusi bentrok handle (-1 jika terpakai SKU lain) + POST products.json
+                Engine->>Lock: Simpan dest_product_id segera ke state/shopify_sync_map.json
+                Engine->>Dest: Set Stok (auto-connect & retry 422) + Category Watches + Sales Channels
+            else Sudah ada di toko tujuan (UPDATE)
+                Engine->>Dest: Skip jika identik (termasuk cek stok & harga aktual) / PUT + Sync Stok
+            end
+        end
+        Engine->>Lock: 6. Update state/shopify_sync_map.json & Release Lock
+        WH-->>IDWX: 200 OK (JSON status per toko)
+    end
+```
+
+#### B. Cakupan Filter Produk & Aturan Sinkronisasi
+- **Lolos Sinkronisasi**:
+  - **Consignment Photo Studio** (tag `TitipIDWX` atau `__label2:Consignment`, tipe jam).
+  - **Featured Watches** (`product_type == "Watches"` tanpa tag/SKU pengecualian).
+- **Ditolak Otomatis** *(tidak disentuh di toko tujuan; jika sudah terlanjur ter-map lalu diubah jadi ineligible maka otomatis diubah `DRAFT` & stok `0`)*:
+  - **Photo Owner** (`TitipOwner`, template `consign`, atau SKU berawalan `CPO`).
+  - **TWP** (tag `SG` atau SKU berawalan `TWP`).
+  - **NotSync** (tag `NotSync`) dan produk non-jam (*Accessories, Bags, Clothing, Shoes, Slab, Jewellery*).
+- **Status Produk**:
+  - `ACTIVE` & `DRAFT` (eligible) disinkronkan penuh (judul, deskripsi, harga, `compare_at_price`, tags, varian, foto jika berubah, serta stok aktual).
+  - `ARCHIVED` atau event `products/delete` → diubah ke `DRAFT` & stok `0` (mode default aman `SHOPIFY_SYNC_DELETE_MODE=draft`).
+- **Arah Sinkronisasi**: **1-arah (IDWX → 3 toko tujuan)**. Perubahan harga/stok selalu dilakukan di IDWX (langsung di Admin Shopify IDWX atau via Bot WA `REPRICE`/`SOLD`), lalu otomatis menyebar ke Omniluxe, Oneluxe, dan Preownedwatch.
+
+#### C. Endpoint Web App & Utilitas CLI
+
+| Jenis | Endpoint / Perintah | Fungsi |
+|---|---|---|
+| **Web Endpoint** | `GET /` | Status ringkas layanan standalone |
+| **Web Endpoint** | `GET /shopify-sync-health` | Healthcheck status konfigurasi IDWX, HMAC, dan 3 toko tujuan |
+| **Web Endpoint** | `POST /shopify-sync-webhook` | Receiver real-time webhook Shopify (`products/create`, `products/update`, `products/delete`, `inventory_levels/update`) |
+| **Web Endpoint** | `POST /api/shopify-sync/sync-one` | Trigger sinkronisasi manual 1 SKU/Product ID (terproteksi `Authorization` / `X-API-Key`) |
+| **CLI** | `python3 shopify_sync.py check` | Verifikasi koneksi token & lokasi aktif IDWX + 3 toko tujuan |
+| **CLI** | `python3 shopify_sync.py link-existing` | Migrasi awal **100% read-only** untuk menautkan katalog lama ke `state/shopify_sync_map.json` tanpa duplikat |
+| **CLI** | `python3 shopify_sync.py sync-one <SKU> [--dry-run]` | Uji atau paksa sinkronisasi 1 produk tertentu |
+| **CLI** | `python3 shopify_sync.py backfill [--target ...] [--dry-run]` | Sinkronisasi massal seluruh produk aktif eligible |
+| **CLI** | `python3 shopify_sync.py register-webhooks` | Mendaftarkan ke-4 topik webhook otomatis pada toko sumber IDWX |
+| **CLI** | `python3 shopify_sync.py list-webhooks` | Menampilkan daftar webhook aktif pada toko sumber IDWX |
+
+#### D. Mekanisme Keandalan & Keamanan
+- **HMAC-SHA256 Fail-Closed**: Menolak seluruh request webhook tanpa tanda tangan `X-Shopify-Hmac-Sha256` valid (`HTTP 401`).
+- **Anti Double-Upload Lintas-Worker (`fcntl.flock`)**: Mengunci sinkronisasi per `source_product_id` dan file `state/shopify_sync_map.json` lintas proses uWSGI.
+- **Live Source Refresh & Self-Healing Stock**: Di dalam lock, selalu membaca data live terbaru dari IDWX (mencegah webhook basi `qty=0` menimpa `qty=1`), dilengkapi auto-`connect` lokasi + retry 3× saat `422`, serta pemeriksaan stok & harga aktual tujuan sebelum mengizinkan `unchanged_skipped`.
+- **Zero-RAM Handle Conflict Resolver**: Jika handle IDWX kebetulan bentrok dengan SKU berbeda di toko tujuan, otomatis diberi akhiran `-1` secara live tanpa cache katalog di RAM.
+- **Fault Isolation**: Jika 1 toko tujuan mengalami error sementara, 2 toko lainnya tetap berhasil tersinkronisasi.
+
+---
+
 ## 4. Ringkasan Sinkronisasi Antar-Platform
 
 | Kejadian / Event | Aksi di Blogspot | Aksi di Shopify | Aksi di Google Sheets | Aksi di WhatsApp |
@@ -259,6 +358,7 @@ Untuk mencegah kebocoran data internal toko (identitas pemilik konsinyasi, nama 
 | **Perintah `TAKEDOWN [SKU]`** | Pindahkan artikel ke Sampah (*Trash*) | Ubah status `DRAFT`, set stok ke `0` | Status ubah ke `Takedown`, catat `TAKEDOWN (tgl)` di Kolom Notes | Balas laporan `🗑️ TAKEDOWN` + foto jam tangan |
 | **Perintah `REPOST [SKU]`** | Ubah tgl publish ke sekarang agar naik ke posisi teratas, pasang label `REPOST` & `Last Post` | **Tidak ada perubahan** | Status ubah ke `Reprice/post` | Balas laporan `🔁 REPOST` + foto jam tangan |
 | **Foto + `identifikasi`** | Hanya membaca postingan | Cari produk aktif & stok > 0 yang cocok | Baca Form (Kolom D), Owner (Kolom E), Sales (Kolom F) | Kirim kartu identifikasi lengkap + Aksi Cepat |
+| **Create / Update / Reprice / Sold di IDWX (PS + Featured)** | *(Jika lewat Bot WA / upload)* | Sumber kebenaran (*Master Catalog*) memicu Webhook Shopify | *(Jika lewat Bot WA / upload)* | **Multi-Store Sync (`shopify_sync.py`)** otomatis menyebarkan perubahan harga, status (`ACTIVE`/`DRAFT`), stok, tags, & foto ke **Omniluxe**, **Oneluxe**, dan **Preownedwatch** secara paralel |
 
 ---
 
@@ -266,21 +366,30 @@ Untuk mencegah kebocoran data internal toko (identitas pemilik konsinyasi, nama 
 
 ```text
 upload-automation/
-├── upload_automation.py               # Ingestion & Upload Engine (Blogger -> Shopify -> YouTube)
+├── upload_automation.py               # Ingestion & Upload Engine (Blogger -> Shopify -> YouTube) + Crash Recovery
+├── shopify_sync.py                    # Real-Time Multi-Store Shopify Sync Engine & CLI (IDWX -> 3 Toko Tujuan)
+├── shopify_sync_app.py                # Standalone Flask Web App untuk Webhook Shopify Multi-Store Sync
 ├── flask_app.py                       # WhatsApp Webhook Server & Controller - Operasional Internal (PythonAnywhere)
 ├── cs_app.py                          # Customer Service AI Concierge Server - IG DM & WhatsApp CS
 ├── Rancangan_Chatbot_Customer_Service_dan_Arsitektur_Keamanan.md # Dokumen perencanaan & arsitektur keamanan CS
 ├── requirements.txt                   # Daftar dependency Python
 ├── .env.example                       # Template konfigurasi environment variables
-├── processed_urls.json                # Cache database tautan Blogger yang sudah diproses
-├── processed_skus.json                # Cache database SKU yang sudah diproses harian
-├── pending_youtube_queue.json         # Antrean pemrosesan video YouTube Shorts
+├── processed_urls.json                # Cache database tautan Blogger yang sudah diproses (atomic write)
+├── processed_skus.json                # Cache database SKU yang sudah diproses harian (atomic write)
+├── upload_checkpoints.json            # Write-ahead checkpoint crash recovery upload_automation.py (gitignored)
+├── pending_youtube_queue.json         # Antrean pemrosesan video YouTube Shorts (atomic write)
+├── state/                             # State operasional Shopify Multi-Store Sync (gitignored)
+│   ├── shopify_sync_map.json          # Mapping source_product_id -> dest_product_id per toko tujuan
+│   ├── shopify_sync_webhook_ids.json  # Deduplikasi X-Shopify-Webhook-Id lintas-worker
+│   └── locks/                         # File lock fcntl.flock per source_product_id
 ├── scratch/                           # Script testing, simulasi, dan file Google Apps Script (.gs)
 │   ├── Code.gs                        # Webhook Apps Script untuk Tab PHOTO STUDIO & PHOTO OWNER
 │   ├── WEBHOOK_SLOW_MOVING_FEATURED.gs# Webhook Apps Script untuk Tab ALL STOCK
+│   ├── test_shopify_sync.py           # Unit test suite Multi-Store Sync (concurrency, self-heal, handle -1)
+│   ├── test_upload_crash_recovery.py  # Unit test suite crash recovery & live handle upload_automation.py
 │   ├── test_cs_chatbot.py             # Unit test suite keamanan & alur Customer Service Bot
 │   ├── test_watch_identification.py   # Unit test suite untuk fitur identifikasi jam visual
-│   ├── test_webhook_flow_simulation.py# Simulasi lengkap alur webhook pesan masuk
+│   ├── test_webhook_flow_simulation.py# Simulasi lengkap alur webhook WA & aturan akses grup/japri
 │   └── test_blogger_price_format.py   # Unit test regex harga & coret Blogger
 ├── Panduan_Penggunaan_*.html          # Dokumen panduan visual printable
 └── README.md                          # Dokumentasi utama proyek
@@ -460,12 +569,87 @@ Di tab **Tasks** PythonAnywhere:
   ```
 
 ### 8.7. Prosedur Pembaruan Kode (SOP Update)
-Setiap kali ada pembaruan kode di GitHub:
-```bash
-cd /home/<username>/upload-automation
-git pull origin main
-touch /var/www/<username>_pythonanywhere_com_wsgi.py
-```
+Setiap kali ada pembaruan kode:
+- Jika memakai Git di server:
+  ```bash
+  cd /home/<username>/upload-automation
+  git pull origin main
+  touch /var/www/<username>_pythonanywhere_com_wsgi.py
+  ```
+- Jika update manual via tab **Files** PythonAnywhere: upload file yang berubah (`flask_app.py`, `upload_automation.py`, atau `shopify_sync.py`), lalu klik **Reload** pada Web App terkait (atau **Restart** Always-On Task untuk `upload_automation.py`).
+
+---
+
+### 8.8. Setup Standalone Web App Shopify Multi-Store Sync (`shopify_sync_app.py`)
+
+Untuk memisahkan traffic webhook Shopify dari Bot WA (`flask_app.py`), layanan Multi-Store Sync dideploy pada folder dan Web App PythonAnywhere tersendiri (misal folder `~/product_sync/` dan domain `sync-<username>.pythonanywhere.com`).
+
+1. **Siapkan file di folder `~/product_sync/`**:
+   Upload `shopify_sync.py`, `shopify_sync_app.py`, dan buat file `.env`:
+   ```env
+   # Toko Sumber (IDWX)
+   SHOPIFY_STORE_NAME="your_source_store_subdomain"
+   SHOPIFY_CLIENT_ID="your_source_client_id"
+   SHOPIFY_CLIENT_SECRET="your_source_client_secret"
+
+   # Keamanan & URL Publik Web App Sync
+   SHOPIFY_WEBHOOK_SECRET="your_shopify_webhook_or_client_secret"
+   SHOPIFY_SYNC_ADMIN_TOKEN="your_random_admin_token"
+   SHOPIFY_SYNC_PUBLIC_BASE_URL="https://sync-<username>.pythonanywhere.com"
+   SHOPIFY_SYNC_ENABLED="true"
+   SHOPIFY_SYNC_DELETE_MODE="draft"
+
+   # Target 1: Omniluxe
+   DEST_OMNILUXE_STORE_NAME="your_omniluxe_myshopify_subdomain"
+   DEST_OMNILUXE_CLIENT_ID="your_omniluxe_client_id"
+   DEST_OMNILUXE_CLIENT_SECRET="your_omniluxe_client_secret"
+   DEST_OMNILUXE_LOCATION_NAME="Omniluxe"
+
+   # Target 2: Oneluxe
+   DEST_ONELUXE_STORE_NAME="your_oneluxe_myshopify_subdomain"
+   DEST_ONELUXE_CLIENT_ID="your_oneluxe_client_id"
+   DEST_ONELUXE_CLIENT_SECRET="your_oneluxe_client_secret"
+   DEST_ONELUXE_LOCATION_NAME="Oneluxe - Lippo Mall Puri"
+
+   # Target 3: Preownedwatch
+   DEST_PREOWNEDWATCH_STORE_NAME="your_preownedwatch_myshopify_subdomain"
+   DEST_PREOWNEDWATCH_CLIENT_ID="your_preownedwatch_client_id"
+   DEST_PREOWNEDWATCH_CLIENT_SECRET="your_preownedwatch_client_secret"
+   DEST_PREOWNEDWATCH_LOCATION_NAME="PreownedWatch Indonesia"
+   ```
+   *(Catatan: `DEST_*_STORE_NAME` diisi subdomain `.myshopify.com` masing-masing toko, bukan custom domain publik. Access scopes minimal di Custom App Shopify: `read_products`, `write_products`, `read_inventory`, `write_inventory`, `read_locations`, `read_publications`, `write_publications`.)*
+
+2. **Konfigurasi WSGI Web App `sync-<username>.pythonanywhere.com`**:
+   ```python
+   import sys
+   import os
+
+   project_home = '/home/<username>/product_sync'
+   if project_home not in sys.path:
+       sys.path.insert(0, project_home)
+
+   from shopify_sync import load_env_file
+   load_env_file()
+
+   from shopify_sync_app import app as application
+   ```
+   Simpan file WSGI lalu klik **Reload** pada Web App `sync-<username>.pythonanywhere.com`.
+
+3. **Aktivasi & Migrasi Awal Aman (Bash Console di `~/product_sync`)**:
+   ```bash
+   # 1. Cek koneksi token & lokasi seluruh toko (Source + 3 Dest)
+   python3 shopify_sync.py check
+
+   # 2. Tautkan katalog aktif yang sudah ada (100% READ-ONLY, anti-duplikat)
+   python3 shopify_sync.py link-existing
+
+   # 3. Uji dry-run 1 SKU untuk memastikan action="update" (bukan "create")
+   python3 shopify_sync.py sync-one <CONTOH_SKU> --dry-run
+
+   # 4. Daftarkan 4 topik webhook real-time pada Shopify IDWX
+   python3 shopify_sync.py register-webhooks
+   ```
+   Verifikasi healthcheck melalui browser/curl ke `https://sync-<username>.pythonanywhere.com/shopify-sync-health` hingga mengembalikan `"status": "ok"`.
 
 ---
 
