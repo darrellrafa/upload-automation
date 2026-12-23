@@ -490,12 +490,17 @@ class ShopifyClient:
 
     def find_product_by_handle(self, handle):
         """
-        Mencari produk berdasarkan handle (fail-safe: raise RuntimeError jika API gagal).
+        Mencari produk berdasarkan handle pada semua status (active, draft, archived).
+        Fail-safe: raise RuntimeError jika API gagal.
         """
         clean_handle = (handle or "").strip().lower()
         if not clean_handle:
             return None
-        res = self.rest("GET", "products.json", params={"handle": clean_handle, "limit": 5})
+        res = self.rest(
+            "GET",
+            "products.json",
+            params={"handle": clean_handle, "status": "active,draft,archived", "fields": "id,handle,status", "limit": 5},
+        )
         if res.status_code != 200:
             raise RuntimeError(f"[{self.label}] Gagal cek handle '{clean_handle}' (HTTP {res.status_code})")
         status_rank = {"active": 0, "draft": 1, "archived": 2}
@@ -1057,9 +1062,17 @@ def build_destination_product_payload(source_product, include_images=True, seo_m
 
         variants_payload.append(v_obj)
 
+    src_handle = (source_product.get("handle") or "").strip()
+    dest_handle = src_handle
+    if existing_dest_product:
+        existing_handle = (existing_dest_product.get("handle") or "").strip()
+        # Pertahankan handle unik tujuan (misal -2025-1) jika sebelumnya di-dedup karena bentrok SKU lain
+        if existing_handle and src_handle and re.match(rf"^{re.escape(src_handle.lower())}-\d+$", existing_handle.lower()):
+            dest_handle = existing_handle
+
     product_body = {
         "title": source_product.get("title") or "",
-        "handle": source_product.get("handle") or "",
+        "handle": dest_handle,
         "body_html": source_product.get("body_html") or "",
         "vendor": source_product.get("vendor") or "",
         "product_type": source_product.get("product_type") or "Watches",
@@ -1127,6 +1140,10 @@ class ShopifySyncEngine:
         return SHOPIFY_SYNC_ENABLED and self.source.is_configured and len(self.get_active_destinations()) > 0
 
     def _find_existing_dest_product(self, target, source_product):
+        """
+        Mencari produk eksisting di toko tujuan (mapping -> SKU -> handle).
+        Mengembalikan tuple: (existing_dest_product_or_None, mapped_entry, handle_conflict_with_other_sku: bool).
+        """
         src_id = _extract_numeric_id(source_product.get("id"))
         sku = _extract_primary_sku(source_product)
         handle = (source_product.get("handle") or "").strip()
@@ -1135,15 +1152,16 @@ class ShopifySyncEngine:
         if mapped and mapped.get("dest_product_id"):
             dest_prod = target.client.get_product_by_id(mapped["dest_product_id"])
             if dest_prod:
-                return dest_prod, mapped
+                return dest_prod, mapped, False
 
         if sku:
             found_id = target.client.find_product_by_sku(sku)
             if found_id:
                 dest_prod = target.client.get_product_by_id(found_id)
                 if dest_prod:
-                    return dest_prod, mapped
+                    return dest_prod, mapped, False
 
+        handle_conflict = False
         if handle:
             found_id = target.client.find_product_by_handle(handle)
             if found_id:
@@ -1152,9 +1170,27 @@ class ShopifySyncEngine:
                     dest_sku = _extract_primary_sku(dest_prod)
                     # Jangan pernah tautkan via handle jika kedua produk punya SKU berbeda (mencegah salah produk!)
                     if not (sku and dest_sku and sku.upper() != dest_sku.upper()):
-                        return dest_prod, mapped
+                        return dest_prod, mapped, False
+                    handle_conflict = True
+                else:
+                    handle_conflict = True
 
-        return None, mapped
+        return None, mapped, handle_conflict
+
+    def _resolve_available_dest_handle(self, target, base_handle, max_attempts=20):
+        """
+        Mencari handle kosong di toko tujuan dengan akhiran -1, -2, ... secara live (0 tambahan RAM)
+        saat base_handle bentrok dengan produk lama ber-SKU berbeda di toko tujuan, agar Shopify
+        tidak menaikkan angka tahun (misal -2025 -> -2026).
+        """
+        clean_base = (base_handle or "").strip().lower()
+        if not clean_base:
+            return clean_base
+        for counter in range(1, max_attempts + 1):
+            candidate = f"{clean_base}-{counter}"
+            if not target.client.find_product_by_handle(candidate):
+                return candidate
+        return f"{clean_base}-{max_attempts + 1}"
 
     def _apply_category_and_publications(self, target, dest_product_id, is_active=True):
         gid = f"gid://shopify/Product/{dest_product_id}"
@@ -1229,7 +1265,7 @@ class ShopifySyncEngine:
         src_updated_raw = str(source_product.get("updated_at") or "").strip()
         src_updated_ts = _parse_iso_ts(src_updated_raw)
 
-        existing_dest, mapped_entry = self._find_existing_dest_product(target, source_product)
+        existing_dest, mapped_entry, handle_conflict = self._find_existing_dest_product(target, source_product)
 
         # Jika produk tidak lolos filter (misal Photo Owner/TWP/NotSync/Aksesoris):
         # - Jika belum pernah ada di tujuan -> abaikan.
@@ -1399,8 +1435,11 @@ class ShopifySyncEngine:
             seo_meta=seo_meta,
             existing_dest_product=None,
         )
+        if handle_conflict and payload["product"].get("handle"):
+            resolved_handle = self._resolve_available_dest_handle(target, payload["product"]["handle"])
+            payload["product"]["handle"] = resolved_handle
         if dry_run:
-            return {"target": target.key, "status": "dry_run", "action": "create", "sku": sku, "title": title, "category": category, "dest_status": dest_status_str}
+            return {"target": target.key, "status": "dry_run", "action": "create", "sku": sku, "title": title, "category": category, "dest_status": dest_status_str, "handle": payload["product"].get("handle", "")}
 
         res = target.client.rest("POST", "products.json", json_body=payload, timeout=60)
         if res.status_code != 201:

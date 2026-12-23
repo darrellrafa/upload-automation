@@ -582,6 +582,60 @@ class TestShopifyMultiStoreSync(unittest.TestCase):
         entry = shopify_sync.get_target_sync_entry("oneluxe", "9903333")
         self.assertEqual(entry["dest_product_id"], "700333")
 
+    def test_dest_handle_conflict_with_different_sku_uses_dash_1_and_preserves_on_update(self):
+        """
+        Jika handle dari IDWX (misal rolex-datejust-41mm-blue-dial-2025) sudah terpakai
+        produk lama ber-SKU berbeda di toko tujuan, POST baru wajib pakai -1 (bukan -2026),
+        dan update berikutnya tetap mempertahankan handle -1 tersebut.
+        """
+        src_prod = _sample_source_product(product_id=9904444, status="active", sku="NEW-SKU-999", inv_qty=1)
+        other_dest_prod = {
+            "id": 111000,
+            "handle": "rolex-datejust-41mm-blue-dial-2025",
+            "status": "draft",
+            "variants": [{"id": 111001, "sku": "OLD-SKU-111"}],
+        }
+
+        def fake_find_handle(h):
+            if h == "rolex-datejust-41mm-blue-dial-2025":
+                return "111000"
+            return None
+
+        self.t_omni.client.find_product_by_sku.return_value = None
+        self.t_omni.client.find_product_by_handle.side_effect = fake_find_handle
+        self.t_omni.client.get_product_by_id.return_value = other_dest_prod
+
+        created_dest = {
+            "id": 777444,
+            "handle": "rolex-datejust-41mm-blue-dial-2025-1",
+            "status": "active",
+            "variants": [{
+                "id": 99444,
+                "sku": "NEW-SKU-999",
+                "price": src_prod["variants"][0]["price"],
+                "compare_at_price": src_prod["variants"][0]["compare_at_price"],
+                "inventory_item_id": 66444,
+                "inventory_quantity": 1,
+            }],
+            "images": src_prod["images"],
+        }
+        self.t_omni.client.rest.return_value = _mock_response(201, {"product": created_dest})
+
+        res_create = self.engine.sync_product(src_prod, fetch_seo=False, target_filter="omniluxe")
+        self.assertEqual(res_create["status"], "success")
+        sent_create_handle = self.t_omni.client.rest.call_args[1]["json_body"]["product"]["handle"]
+        self.assertEqual(sent_create_handle, "rolex-datejust-41mm-blue-dial-2025-1")
+
+        # Update harga berikutnya: harus tetap mempertahankan handle -2025-1!
+        src_reprice = _sample_source_product(product_id=9904444, status="active", sku="NEW-SKU-999", price="145000000.00", inv_qty=1)
+        self.t_omni.client.get_product_by_id.return_value = created_dest
+        self.t_omni.client.rest.return_value = _mock_response(200, {"product": created_dest})
+
+        res_upd = self.engine.sync_product(src_reprice, fetch_seo=False, target_filter="omniluxe")
+        self.assertEqual(res_upd["status"], "success")
+        sent_upd_handle = self.t_omni.client.rest.call_args[1]["json_body"]["product"]["handle"]
+        self.assertEqual(sent_upd_handle, "rolex-datejust-41mm-blue-dial-2025-1")
+
 
 if __name__ == "__main__":
     unittest.main()
