@@ -816,6 +816,15 @@ def is_chat_allowed_for_sold_takedown_hold(chat_id):
         return True
     return _is_chat_in_target_list(chat_id, SOLD_TAKEDOWN_HOLD_TARGETS)
 
+def is_chat_allowed_for_foto(chat_id):
+    """
+    Mengecek apakah chat_id diizinkan menjalankan perintah FOTO / DOWNLOAD FOTO.
+    Dinonaktifkan pada seluruh group chat (@g.us) dan hanya diizinkan pada private chat (japri).
+    """
+    if not chat_id:
+        return False
+    return not is_group_chat(chat_id)
+
 def _register_bot_id(raw_val, jids_set, digits_set):
     """Mengekstrak JID penuh dan angka nomor/LID dari string identitas WhatsApp bot."""
     if not raw_val or not isinstance(raw_val, str):
@@ -5494,6 +5503,10 @@ def wa_webhook():
         # ======================================================================
         foto_cmd = parse_download_foto_chat(caption) if not image_url else None
         if foto_cmd:
+            if not is_chat_allowed_for_foto(chat_id):
+                print(f"⏭️ Diabaikan: Perintah FOTO dari grup {chat_id} dinonaktifkan (hanya dapat diakses via private chat / japri).")
+                return jsonify({"status": "ignored", "reason": "FOTO command disabled in group chats (private chat only)"}), 200
+
             if foto_cmd.get("command_type") == "DOWNLOAD_FOTO_EMPTY":
                 pesan_bantuan = (
                     "ℹ️ *FORMAT DOWNLOAD FOTO:*\n"

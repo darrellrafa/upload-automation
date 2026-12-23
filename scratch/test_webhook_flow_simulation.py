@@ -1298,7 +1298,8 @@ class TestWebhookFlowSimulation(unittest.TestCase):
     def test_foto_command_uses_direct_urls_without_saving_to_disk(
         self, mock_kirim_foto, mock_blog_svc, mock_find_post, mock_extract_imgs, mock_makedirs, mock_dl_bytes
     ):
-        """Opsi 1: Perintah WA 'FOTO [SKU]' harus langsung kirim image_urls tanpa menulis file ke disk server."""
+        """Opsi 1: Perintah WA 'FOTO [SKU]' di private chat harus langsung kirim image_urls tanpa menulis file ke disk server."""
+        flask_app.TARGET_GROUP_ID = "test-group@g.us, 120363000000000001@g.us, 6281111111111@c.us"
         mock_blog_svc.return_value = MagicMock()
         mock_find_post.return_value = {
             "id": "post-foto-1",
@@ -1313,7 +1314,7 @@ class TestWebhookFlowSimulation(unittest.TestCase):
         flask_app.request.get_json = MagicMock(return_value={
             "typeWebhook": "incomingMessageReceived",
             "idMessage": "msg-foto-001",
-            "senderData": {"chatId": "test-group@g.us", "senderName": "Staff"},
+            "senderData": {"chatId": "6281111111111@c.us", "senderName": "Staff"},
             "messageData": {"typeMessage": "textMessage", "textMessageData": {"textMessage": "FOTO 2034349"}}
         })
 
@@ -1331,6 +1332,37 @@ class TestWebhookFlowSimulation(unittest.TestCase):
         mock_kirim_foto.assert_called_once()
         sent_urls = mock_kirim_foto.call_args[0][1]
         self.assertEqual(len(sent_urls), 2)
+
+    @patch("flask_app.kirim_balasan_wa")
+    @patch("flask_app.kirim_semua_foto_wa")
+    @patch("flask_app.download_all_images_from_blogspot")
+    def test_foto_command_disabled_in_all_groups_private_chat_only(
+        self, mock_dl_blogspot, mock_kirim_foto, mock_kirim_wa
+    ):
+        """Perintah FOTO / DOWNLOAD FOTO dinonaktifkan di semua group chat (@g.us) dan hanya boleh di private chat."""
+        self.assertFalse(flask_app.is_chat_allowed_for_foto("test-group@g.us"))
+        self.assertFalse(flask_app.is_chat_allowed_for_foto("120363000000000001@g.us"))
+        self.assertTrue(flask_app.is_chat_allowed_for_foto("6281111111111@c.us"))
+
+        for idx, (gid, txt) in enumerate([
+            ("test-group@g.us", "FOTO 2034349"),
+            ("120363000000000001@g.us", "DOWNLOAD FOTO 2034349"),
+            ("test-group@g.us", "FOTO"),
+        ], 1):
+            flask_app.request.get_json = MagicMock(return_value={
+                "typeWebhook": "incomingMessageReceived",
+                "idMessage": f"msg-foto-grp-block-{idx}",
+                "senderData": {"chatId": gid, "senderName": "Staff"},
+                "messageData": {"typeMessage": "textMessage", "textMessageData": {"textMessage": txt}},
+            })
+            res, code = wa_webhook()
+            self.assertEqual(code, 200)
+            self.assertEqual(res.get("status"), "ignored")
+            self.assertIn("private chat only", res.get("reason", ""))
+
+        mock_dl_blogspot.assert_not_called()
+        mock_kirim_foto.assert_not_called()
+        mock_kirim_wa.assert_not_called()
 
     def test_blogger_image_url_original_high_res_normalization(self):
         """Pastikan fitur FOTO menormalisasi semua varian URL Blogger ke resolusi asli (/s0/ atau =s0)."""
